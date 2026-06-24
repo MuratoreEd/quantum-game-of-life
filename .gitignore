@@ -1,0 +1,16 @@
+# Python
+__pycache__/
+*.pyc
+*.pyo
+.venv/
+
+# Go binaries
+*.exe
+go/quantumgol
+
+# Results / generated data (large, not source)
+results/
+
+# IDE
+.vscode/
+.idea/

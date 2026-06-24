@@ -1,0 +1,655 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Quantum Game of Life</title>
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+    body {
+      background: #111827;
+      color: #e5e7eb;
+      font-family: ui-monospace, "Cascadia Code", "Source Code Pro", monospace;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      min-height: 100vh;
+      padding: 16px;
+      gap: 10px;
+    }
+
+    h1 {
+      font-size: 1.1rem;
+      font-weight: 600;
+      color: #9ca3af;
+      letter-spacing: 0.05em;
+      text-transform: uppercase;
+    }
+
+    /* ---- shared control row layout ---- */
+    .ctrl-row {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+      justify-content: center;
+    }
+
+    .control-group {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    label { font-size: 0.8rem; color: #9ca3af; }
+
+    /* ---- buttons ---- */
+    button {
+      background: #1f2937;
+      color: #e5e7eb;
+      border: 1px solid #374151;
+      border-radius: 6px;
+      padding: 6px 14px;
+      font-family: inherit;
+      font-size: 0.85rem;
+      cursor: pointer;
+      transition: background 0.15s;
+    }
+    button:hover { background: #374151; }
+    button:active { background: #4b5563; }
+
+    button#btn-play { border-color: #34d399; color: #34d399; }
+    button#btn-play.paused { border-color: #f87171; color: #f87171; }
+
+    /* tool buttons */
+    .tool-btn { color: #9ca3af; }
+    .tool-btn.active {
+      background: #1e1b4b;
+      color: #a5b4fc;
+      border-color: #6366f1;
+    }
+
+    /* entangle mode button */
+    button[data-mode="correlated"]     { border-color: #00e5ff; color: #00e5ff; }
+    button[data-mode="anti-correlated"]{ border-color: #ff7043; color: #ff7043; }
+
+    /* ---- inputs ---- */
+    input[type="number"] {
+      background: #1f2937;
+      color: #e5e7eb;
+      border: 1px solid #374151;
+      border-radius: 6px;
+      padding: 5px 8px;
+      font-family: inherit;
+      font-size: 0.85rem;
+      width: 80px;
+      text-align: right;
+    }
+    input[type="number"]:focus { outline: 1px solid #6366f1; }
+
+    input[type="range"] {
+      -webkit-appearance: none;
+      appearance: none;
+      background: #374151;
+      height: 4px;
+      border-radius: 2px;
+      cursor: pointer;
+      width: 110px;
+      vertical-align: middle;
+    }
+    input[type="range"]::-webkit-slider-thumb {
+      -webkit-appearance: none;
+      width: 12px;
+      height: 12px;
+      border-radius: 50%;
+      background: #818cf8;
+      cursor: pointer;
+    }
+    input[type="range"]::-moz-range-thumb {
+      width: 12px;
+      height: 12px;
+      border-radius: 50%;
+      background: #818cf8;
+      border: none;
+      cursor: pointer;
+    }
+
+    .param-val {
+      font-size: 0.75rem;
+      color: #9ca3af;
+      min-width: 38px;
+      text-align: right;
+    }
+
+    /* ---- status widgets ---- */
+    #gen-display {
+      font-size: 0.8rem;
+      color: #6b7280;
+      min-width: 100px;
+    }
+
+    #status-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: #374151;
+      flex-shrink: 0;
+    }
+    #status-dot.running { background: #34d399; box-shadow: 0 0 6px #34d399; }
+
+    #ws-status { font-size: 0.75rem; color: #4b5563; }
+    #ws-status.connected { color: #34d399; }
+    #ws-status.error { color: #f87171; }
+
+    .pending-label {
+      font-size: 0.78rem;
+      color: #fbbf24;
+    }
+
+    /* ---- quantum params panel ---- */
+    #quantum-panel {
+      border: 1px solid #374151;
+      border-radius: 6px;
+      padding: 6px 14px 10px;
+      max-width: 520px;
+      width: 100%;
+    }
+    #quantum-panel summary {
+      cursor: pointer;
+      font-size: 0.78rem;
+      color: #818cf8;
+      user-select: none;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      padding: 4px 0;
+    }
+    #quantum-panel summary:hover { color: #a5b4fc; }
+
+    .param-list { margin-top: 8px; display: flex; flex-direction: column; gap: 6px; }
+
+    .param-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .param-row label {
+      min-width: 148px;
+      font-size: 0.78rem;
+    }
+
+    /* ---- canvas ---- */
+    canvas {
+      border: 1px solid #374151;
+      border-radius: 4px;
+      cursor: crosshair;
+      display: block;
+    }
+
+    /* ---- experiment panel ---- */
+    #experiment-panel {
+      border: 1px solid #374151;
+      border-radius: 6px;
+      padding: 6px 14px 12px;
+      max-width: 520px;
+      width: 100%;
+    }
+    #experiment-panel summary {
+      cursor: pointer;
+      font-size: 0.78rem;
+      color: #fbbf24;
+      user-select: none;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      padding: 4px 0;
+    }
+    #experiment-panel summary:hover { color: #fcd34d; }
+
+    .exp-body { margin-top: 8px; display: flex; flex-direction: column; gap: 10px; }
+    .exp-controls { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+    .exp-controls .control-group input[type="number"] { width: 70px; }
+
+    button#btn-run-sweep {
+      border-color: #fbbf24;
+      color: #fbbf24;
+    }
+    button#btn-run-sweep:hover { background: #422006; }
+    button#btn-run-sweep:disabled { opacity: 0.5; cursor: not-allowed; }
+
+    button#btn-cancel-sweep { border-color: #f87171; color: #f87171; }
+
+    .exp-hint { font-size: 0.72rem; color: #6b7280; line-height: 1.4; }
+
+    #sweep-progress-wrap { display: flex; flex-direction: column; gap: 4px; }
+    #sweep-bar-track {
+      height: 8px;
+      background: #1f2937;
+      border-radius: 4px;
+      overflow: hidden;
+    }
+    #sweep-bar-fill {
+      height: 100%;
+      width: 0%;
+      background: linear-gradient(90deg, #f59e0b, #fbbf24);
+      transition: width 0.2s;
+    }
+    #sweep-status { font-size: 0.75rem; color: #9ca3af; font-variant-numeric: tabular-nums; }
+    #sweep-status.error { color: #f87171; }
+    #sweep-status.done  { color: #34d399; }
+    #sweep-notes { font-size: 0.7rem; color: #6b7280; }
+
+    /* ---- stats panel ---- */
+    #stats-panel {
+      border: 1px solid #374151;
+      border-radius: 6px;
+      padding: 6px 14px 12px;
+      max-width: 980px;
+      width: 100%;
+    }
+    #stats-panel summary {
+      cursor: pointer;
+      font-size: 0.78rem;
+      color: #34d399;
+      user-select: none;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      padding: 4px 0;
+    }
+    #stats-panel summary:hover { color: #6ee7b7; }
+
+    .stats-grid {
+      margin-top: 8px;
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+      gap: 12px;
+    }
+    .stats-section {
+      background: #0f172a;
+      border: 1px solid #1f2937;
+      border-radius: 4px;
+      padding: 8px 10px;
+    }
+    .stats-section h3 {
+      font-size: 0.72rem;
+      color: #818cf8;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      font-weight: 600;
+      margin-bottom: 6px;
+    }
+    .stat-row {
+      display: flex;
+      justify-content: space-between;
+      font-size: 0.78rem;
+      padding: 1px 0;
+    }
+    .stat-row .k { color: #9ca3af; }
+    .stat-row .v { color: #e5e7eb; font-variant-numeric: tabular-nums; }
+
+    .phase-pill {
+      display: inline-block;
+      padding: 2px 8px;
+      border-radius: 10px;
+      font-size: 0.72rem;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+      background: #1f2937;
+      color: #9ca3af;
+    }
+    .phase-pill.extinct     { background: #3f1d1d; color: #fca5a5; }
+    .phase-pill.stable      { background: #1d3a2e; color: #6ee7b7; }
+    .phase-pill.growing     { background: #1d2d52; color: #93c5fd; }
+    .phase-pill.shrinking   { background: #3a1d2e; color: #f9a8d4; }
+    .phase-pill.oscillating { background: #3a2d1d; color: #fcd34d; }
+    .phase-pill.active      { background: #2d1d3a; color: #c4b5fd; }
+
+    .sparkline-grid {
+      margin-top: 10px;
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+      gap: 8px;
+    }
+    .sparkline-box {
+      background: #0f172a;
+      border: 1px solid #1f2937;
+      border-radius: 4px;
+      padding: 6px 8px;
+    }
+    .sparkline-box .label {
+      font-size: 0.7rem;
+      color: #9ca3af;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      display: flex;
+      justify-content: space-between;
+    }
+    .sparkline-box .label .cur {
+      color: #e5e7eb;
+      font-variant-numeric: tabular-nums;
+    }
+    .sparkline-box canvas {
+      display: block;
+      width: 100%;
+      height: 36px;
+      border: none;
+      border-radius: 0;
+      cursor: default;
+      margin-top: 2px;
+    }
+
+    /* ---- results viewer ---- */
+    #results-panel {
+      border: 1px solid #374151;
+      border-radius: 6px;
+      padding: 6px 14px 12px;
+      max-width: 720px;
+      width: 100%;
+    }
+    #results-panel summary {
+      cursor: pointer;
+      font-size: 0.78rem;
+      color: #22d3ee;
+      user-select: none;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      padding: 4px 0;
+    }
+    #results-panel summary:hover { color: #67e8f9; }
+
+    .rv-body { margin-top: 8px; display: flex; flex-direction: column; gap: 10px; }
+    .rv-controls { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .rv-controls select {
+      background: #1f2937;
+      color: #e5e7eb;
+      border: 1px solid #374151;
+      border-radius: 6px;
+      padding: 5px 8px;
+      font-family: inherit;
+      font-size: 0.8rem;
+      max-width: 230px;
+    }
+    .rv-controls select:focus { outline: 1px solid #22d3ee; }
+    .rv-field { display: flex; align-items: center; gap: 5px; }
+    .rv-field label { font-size: 0.72rem; }
+    button#rv-refresh { border-color: #22d3ee; color: #22d3ee; padding: 5px 10px; }
+
+    .rv-note { font-size: 0.72rem; color: #6b7280; min-height: 1em; }
+    .rv-note.warn { color: #fbbf24; }
+
+    #rv-plot-wrap { position: relative; width: max-content; max-width: 100%; }
+    #rv-canvas { display: block; border: none; border-radius: 4px; cursor: pointer; background: #0f172a; }
+    #rv-canvas:hover { outline: 1px solid #374151; }
+
+    #rv-tooltip {
+      position: absolute;
+      pointer-events: none;
+      background: #0b1220;
+      border: 1px solid #334155;
+      border-radius: 4px;
+      padding: 5px 8px;
+      font-size: 0.72rem;
+      color: #e5e7eb;
+      white-space: nowrap;
+      z-index: 10;
+      transform: translate(-50%, calc(-100% - 10px));
+      box-shadow: 0 2px 8px rgba(0,0,0,0.5);
+    }
+    #rv-tooltip .tt-metric { color: #67e8f9; font-weight: 600; }
+
+    #rv-legend { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; font-size: 0.72rem; color: #9ca3af; }
+    .rv-legend-grad {
+      width: 160px; height: 10px; border-radius: 2px;
+      border: 1px solid #334155;
+    }
+    .rv-legend-cats { display: flex; gap: 10px; flex-wrap: wrap; }
+    .rv-cat { display: flex; align-items: center; gap: 4px; }
+    .rv-cat .sw { width: 11px; height: 11px; border-radius: 2px; display: inline-block; }
+
+    .hidden { display: none !important; }
+  </style>
+</head>
+<body>
+  <h1>Quantum Game of Life</h1>
+
+  <!-- Main controls -->
+  <div class="ctrl-row" id="controls">
+    <div id="status-dot"></div>
+    <button id="btn-play">Play</button>
+    <button id="btn-step">Step</button>
+    <button id="btn-clear">Clear</button>
+    <div class="control-group">
+      <label for="speed-input">steps/sec</label>
+      <input type="number" id="speed-input" min="0.1" step="1" value="10" />
+    </div>
+    <span id="gen-display">gen 0</span>
+  </div>
+
+  <!-- Tool selector row -->
+  <div class="ctrl-row" id="tool-row">
+    <div class="control-group">
+      <label>Tool</label>
+      <button id="btn-tool-draw"      class="tool-btn active">Draw</button>
+      <button id="btn-tool-superpose" class="tool-btn">Superpose</button>
+      <button id="btn-tool-entangle"  class="tool-btn">Entangle</button>
+    </div>
+
+    <!-- Superpose-specific controls -->
+    <div id="superpose-controls" class="control-group hidden">
+      <label for="amplitude-input">amplitude</label>
+      <input type="range" id="amplitude-input" min="0.01" max="0.99" step="0.01" value="0.5" />
+      <span class="param-val" id="amplitude-display">0.50</span>
+    </div>
+
+    <!-- Entangle-specific controls -->
+    <div id="entangle-controls" class="control-group hidden">
+      <button id="btn-entangle-mode" data-mode="correlated">Correlated</button>
+      <span class="pending-label" id="entangle-status">click first cell</span>
+    </div>
+  </div>
+
+  <!-- Quantum parameter sliders (collapsible) -->
+  <details id="quantum-panel">
+    <summary>Quantum Parameters</summary>
+    <div class="param-list">
+
+      <div class="param-row">
+        <label for="p-quantum-strength">Quantum Strength</label>
+        <input type="range" id="p-quantum-strength" min="0" max="1" step="0.01" value="1" />
+        <span class="param-val" id="v-quantum-strength">1.00</span>
+      </div>
+
+      <div class="param-row">
+        <label for="p-collapse-prob">Collapse Prob</label>
+        <input type="range" id="p-collapse-prob" min="0" max="1" step="0.01" value="0.05" />
+        <span class="param-val" id="v-collapse-prob">0.05</span>
+      </div>
+
+      <div class="param-row">
+        <label for="p-tunneling-prob">Tunneling Prob</label>
+        <input type="range" id="p-tunneling-prob" min="0" max="0.3" step="0.001" value="0" />
+        <span class="param-val" id="v-tunneling-prob">0.000</span>
+      </div>
+
+      <div class="param-row">
+        <label for="p-tunneling-decay">Tunneling Decay</label>
+        <input type="range" id="p-tunneling-decay" min="0.2" max="5" step="0.1" value="1.5" />
+        <span class="param-val" id="v-tunneling-decay">1.5</span>
+      </div>
+
+      <div class="param-row">
+        <label for="p-entangle-strength">Entangle Strength</label>
+        <input type="range" id="p-entangle-strength" min="0" max="1" step="0.01" value="1" />
+        <span class="param-val" id="v-entangle-strength">1.00</span>
+      </div>
+
+    </div>
+  </details>
+
+  <canvas id="canvas"></canvas>
+
+  <!-- Experiment / parameter sweep panel -->
+  <details id="experiment-panel">
+    <summary>Experiment · Parameter Sweep</summary>
+    <div class="exp-body">
+      <p class="exp-hint">
+        Draw a shape (classical, superposed, and/or entangled cells), then sweep the
+        quantum parameters across a grid of values. Only the parameters that affect your
+        seed are varied. Each configuration runs up to the generation cap; final statistics
+        for every run are streamed to a CSV in <code>results/</code>.
+      </p>
+      <div class="exp-controls">
+        <div class="control-group">
+          <label for="sweep-divisions">divisions</label>
+          <input type="number" id="sweep-divisions" min="2" max="40" step="1" value="10" />
+        </div>
+        <div class="control-group">
+          <label for="sweep-maxgens">max gens</label>
+          <input type="number" id="sweep-maxgens" min="10" max="1000000" step="100" value="10000" />
+        </div>
+        <button id="btn-run-sweep">Run Sweep</button>
+        <button id="btn-cancel-sweep" class="hidden">Cancel</button>
+      </div>
+      <div class="exp-controls" id="resume-controls">
+        <div class="control-group" style="flex: 1 1 auto; min-width: 0;">
+          <label for="resume-file">resume from results CSV</label>
+          <select id="resume-file" style="max-width: 320px;"><option value="">— select a results file —</option></select>
+        </div>
+        <button id="btn-resume-sweep" title="Run only the configurations missing from the selected CSV (picks up where it left off)">Resume</button>
+        <button id="btn-refresh-resume" title="Refresh file list">↻</button>
+      </div>
+      <div id="sweep-notes"></div>
+      <div id="sweep-progress-wrap" class="hidden">
+        <div id="sweep-bar-track"><div id="sweep-bar-fill"></div></div>
+        <div id="sweep-status">idle</div>
+      </div>
+    </div>
+  </details>
+
+  <!-- Statistics panel -->
+  <details id="stats-panel" open>
+    <summary>Statistics</summary>
+
+    <div class="stats-grid">
+
+      <div class="stats-section">
+        <h3>Phase</h3>
+        <div class="stat-row"><span class="k">Phase</span><span class="v"><span id="s-phase" class="phase-pill">—</span></span></div>
+        <div class="stat-row"><span class="k">Period</span><span class="v" id="s-period">—</span></div>
+        <div class="stat-row"><span class="k">Steady gens</span><span class="v" id="s-steady">0</span></div>
+      </div>
+
+      <div class="stats-section">
+        <h3>Population</h3>
+        <div class="stat-row"><span class="k">Alive</span><span class="v" id="s-pop">0</span></div>
+        <div class="stat-row"><span class="k">Density</span><span class="v" id="s-density">0%</span></div>
+        <div class="stat-row"><span class="k">Expected (E[N])</span><span class="v" id="s-expected">0</span></div>
+        <div class="stat-row"><span class="k">Peak alive</span><span class="v" id="s-peak-pop">0</span></div>
+        <div class="stat-row"><span class="k">Peak expected</span><span class="v" id="s-peak-expected">0</span></div>
+      </div>
+
+      <div class="stats-section">
+        <h3>This step</h3>
+        <div class="stat-row"><span class="k">Births</span><span class="v" id="s-births">0</span></div>
+        <div class="stat-row"><span class="k">Deaths</span><span class="v" id="s-deaths">0</span></div>
+        <div class="stat-row"><span class="k">Activity</span><span class="v" id="s-activity">0</span></div>
+        <div class="stat-row"><span class="k">Collapses</span><span class="v" id="s-collapses">0</span></div>
+        <div class="stat-row"><span class="k">Tunnel in/out</span><span class="v" id="s-tunnel">0 / 0</span></div>
+        <div class="stat-row"><span class="k">Entangle fires</span><span class="v" id="s-ent-fires">0</span></div>
+      </div>
+
+      <div class="stats-section">
+        <h3>Quantum state</h3>
+        <div class="stat-row"><span class="k">Superposed</span><span class="v" id="s-superposed">0</span></div>
+        <div class="stat-row"><span class="k">Mean amplitude</span><span class="v" id="s-mean-amp">0.000</span></div>
+        <div class="stat-row"><span class="k">Amp entropy</span><span class="v" id="s-amp-entropy">0 bits</span></div>
+        <div class="stat-row"><span class="k">Entangled pairs</span><span class="v" id="s-ent-pairs">0</span></div>
+        <div class="stat-row"><span class="k">Peak superposed</span><span class="v" id="s-peak-superposed">0</span></div>
+      </div>
+
+      <div class="stats-section">
+        <h3>Spatial</h3>
+        <div class="stat-row"><span class="k">Components</span><span class="v" id="s-components">0</span></div>
+        <div class="stat-row"><span class="k">Largest</span><span class="v" id="s-largest">0</span></div>
+        <div class="stat-row"><span class="k">Center</span><span class="v" id="s-center">—</span></div>
+        <div class="stat-row"><span class="k">Spread</span><span class="v" id="s-spread">0</span></div>
+      </div>
+
+      <div class="stats-section">
+        <h3>Cumulative</h3>
+        <div class="stat-row"><span class="k">Births</span><span class="v" id="s-tot-births">0</span></div>
+        <div class="stat-row"><span class="k">Deaths</span><span class="v" id="s-tot-deaths">0</span></div>
+        <div class="stat-row"><span class="k">Collapses</span><span class="v" id="s-tot-collapses">0</span></div>
+        <div class="stat-row"><span class="k">Tunnel in/out</span><span class="v" id="s-tot-tunnel">0 / 0</span></div>
+        <div class="stat-row"><span class="k">Entangle fires</span><span class="v" id="s-tot-ent">0</span></div>
+      </div>
+
+    </div>
+
+    <div class="sparkline-grid">
+      <div class="sparkline-box">
+        <div class="label"><span>Population</span><span class="cur" id="spark-pop-cur">0</span></div>
+        <canvas id="spark-pop" data-color="#34d399"></canvas>
+      </div>
+      <div class="sparkline-box">
+        <div class="label"><span>Expected pop</span><span class="cur" id="spark-exp-cur">0</span></div>
+        <canvas id="spark-exp" data-color="#a5b4fc"></canvas>
+      </div>
+      <div class="sparkline-box">
+        <div class="label"><span>Activity</span><span class="cur" id="spark-act-cur">0</span></div>
+        <canvas id="spark-act" data-color="#fbbf24"></canvas>
+      </div>
+      <div class="sparkline-box">
+        <div class="label"><span>Superposed</span><span class="cur" id="spark-sup-cur">0</span></div>
+        <canvas id="spark-sup" data-color="#c084fc"></canvas>
+      </div>
+    </div>
+
+  </details>
+
+  <!-- Results viewer (sweep CSV heatmaps) -->
+  <details id="results-panel">
+    <summary>Results Viewer</summary>
+    <div class="rv-body">
+      <div class="rv-controls">
+        <button id="rv-refresh">↻ Files</button>
+        <div class="rv-field">
+          <label for="rv-file">file</label>
+          <select id="rv-file"><option value="">— no results yet —</option></select>
+        </div>
+        <div class="rv-field">
+          <label for="rv-metric">metric</label>
+          <select id="rv-metric"></select>
+        </div>
+        <div class="rv-field">
+          <label for="rv-x">X</label>
+          <select id="rv-x"></select>
+        </div>
+        <div class="rv-field">
+          <label for="rv-y">Y</label>
+          <select id="rv-y"></select>
+        </div>
+        <div class="rv-field">
+          <label for="rv-agg">agg</label>
+          <select id="rv-agg">
+            <option value="mean">mean</option>
+            <option value="median">median</option>
+            <option value="max">max</option>
+            <option value="min">min</option>
+          </select>
+        </div>
+      </div>
+      <div id="rv-note" class="rv-note"></div>
+      <div style="font-size:0.68rem;color:#4b5563;margin-bottom:4px">click a cell to load that configuration into the simulator</div>
+      <div id="rv-plot-wrap">
+        <canvas id="rv-canvas" width="400" height="300"></canvas>
+        <div id="rv-tooltip" class="hidden"></div>
+      </div>
+      <div id="rv-legend"></div>
+    </div>
+  </details>
+
+  <span id="ws-status">connecting…</span>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
