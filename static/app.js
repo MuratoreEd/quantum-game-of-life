@@ -4,7 +4,6 @@
   let gridWidth = 120;
   let gridHeight = 80;
 
-  // --- Canvas setup ---
   const canvas = document.getElementById('canvas');
   const ctx = canvas.getContext('2d');
 
@@ -13,55 +12,28 @@
     canvas.height = gridHeight * CELL;
   }
 
-  // grid[y][x] = 0|1 (classical alive/dead)
+  // grid[y][x] = 0 (spin -1) | 1 (spin +1)
   let grid = [];
 
   function initGrid() {
     grid = Array.from({ length: gridHeight }, () => new Uint8Array(gridWidth));
   }
 
-  // ---- Quantum state ----
-  let qGrid = {};          // "x,y" -> amplitude float [0,1]
-  let entangledCells = {}; // "x,y" -> {partner: "x,y", mode: "correlated"|"anti-correlated"}
+  const COLOR_UP   = '#c8ffd4'; // spin +1
+  const COLOR_DOWN = '#1a1a2e'; // spin -1
+  const COLOR_GRID = '#1f2937';
 
-  // ---- Colors ----
-  const COLOR_ALIVE = '#c8ffd4';
-  const COLOR_DEAD  = '#1a1a2e';
-  const COLOR_GRID  = '#1f2937';
-  const COLOR_ENT_CORR = '#00e5ff';
-  const COLOR_ENT_ANTI = '#ff7043';
-
-  function superposedColor(amp) {
-    const l = Math.round(10 + amp * 58);
-    return `hsl(270, 78%, ${l}%)`;
-  }
-
-  // ---- Rendering ----
   function renderFull() {
-    ctx.fillStyle = COLOR_DEAD;
+    ctx.fillStyle = COLOR_DOWN;
     ctx.fillRect(0, 0, canvas.width, canvas.height);
-
     for (let y = 0; y < gridHeight; y++) {
       for (let x = 0; x < gridWidth; x++) {
-        const key = `${x},${y}`;
-        if (qGrid[key] !== undefined) {
-          ctx.fillStyle = superposedColor(qGrid[key]);
-          ctx.fillRect(x * CELL + 1, y * CELL + 1, CELL - 1, CELL - 1);
-        } else if (grid[y][x]) {
-          ctx.fillStyle = COLOR_ALIVE;
+        if (grid[y][x]) {
+          ctx.fillStyle = COLOR_UP;
           ctx.fillRect(x * CELL + 1, y * CELL + 1, CELL - 1, CELL - 1);
         }
       }
     }
-
-    // Entanglement borders (drawn over cell fill, under grid lines)
-    for (const [key, ent] of Object.entries(entangledCells)) {
-      const [x, y] = key.split(',').map(Number);
-      ctx.strokeStyle = ent.mode === 'correlated' ? COLOR_ENT_CORR : COLOR_ENT_ANTI;
-      ctx.lineWidth = 1.5;
-      ctx.strokeRect(x * CELL + 1.5, y * CELL + 1.5, CELL - 3, CELL - 3);
-    }
-
     drawGridLines();
   }
 
@@ -82,25 +54,8 @@
 
   function renderCell(x, y) {
     if (x < 0 || x >= gridWidth || y < 0 || y >= gridHeight) return;
-    const key = `${x},${y}`;
-
-    // Fill
-    if (qGrid[key] !== undefined) {
-      ctx.fillStyle = superposedColor(qGrid[key]);
-    } else {
-      ctx.fillStyle = grid[y][x] ? COLOR_ALIVE : COLOR_DEAD;
-    }
+    ctx.fillStyle = grid[y][x] ? COLOR_UP : COLOR_DOWN;
     ctx.fillRect(x * CELL + 1, y * CELL + 1, CELL - 1, CELL - 1);
-
-    // Entanglement border
-    const ent = entangledCells[key];
-    if (ent) {
-      ctx.strokeStyle = ent.mode === 'correlated' ? COLOR_ENT_CORR : COLOR_ENT_ANTI;
-      ctx.lineWidth = 1.5;
-      ctx.strokeRect(x * CELL + 1.5, y * CELL + 1.5, CELL - 3, CELL - 3);
-    }
-
-    // Outer grid line
     ctx.strokeStyle = COLOR_GRID;
     ctx.lineWidth = 0.5;
     ctx.strokeRect(x * CELL, y * CELL, CELL, CELL);
@@ -151,35 +106,17 @@
         for (const [x, y] of msg.cells) {
           if (y < gridHeight && x < gridWidth) grid[y][x] = 1;
         }
-        qGrid = {};
-        for (const [x, y, amp] of (msg.superposed || [])) {
-          qGrid[`${x},${y}`] = amp;
-        }
-        entangledCells = {};
-        for (const [x1, y1, x2, y2, mode] of (msg.entangled || [])) {
-          entangledCells[`${x1},${y1}`] = { partner: `${x2},${y2}`, mode };
-          entangledCells[`${x2},${y2}`] = { partner: `${x1},${y1}`, mode };
-        }
         renderFull();
         updateGenDisplay(msg.gen);
         break;
       }
 
       case 'changes': {
-        // Apply classical state changes
         for (const [x, y, alive] of msg.cells) {
           grid[y][x] = alive ? 1 : 0;
         }
-        // Apply quantum amplitude changes
-        for (const [x, y, amp] of (msg.q_changes || [])) {
-          const key = `${x},${y}`;
-          if (amp === null) delete qGrid[key];
-          else qGrid[key] = amp;
-        }
-        // Re-render all affected cells
         const dirty = new Set();
-        for (const [x, y] of msg.cells)           dirty.add(`${x},${y}`);
-        for (const [x, y] of (msg.q_changes || [])) dirty.add(`${x},${y}`);
+        for (const [x, y] of msg.cells) dirty.add(`${x},${y}`);
         for (const key of dirty) {
           const [x, y] = key.split(',').map(Number);
           renderCell(x, y);
@@ -198,7 +135,7 @@
           renderFull();
         }
         applyStatus(msg);
-        if (msg.quantum) applyQuantumStatus(msg.quantum);
+        if (msg.params) applyParamStatus(msg.params);
         break;
       }
 
@@ -230,6 +167,7 @@
   const btnPlay    = document.getElementById('btn-play');
   const btnStep    = document.getElementById('btn-step');
   const btnClear   = document.getElementById('btn-clear');
+  const btnRandom  = document.getElementById('btn-randomize');
   const speedInput = document.getElementById('speed-input');
   const genDisplay = document.getElementById('gen-display');
   const statusDot  = document.getElementById('status-dot');
@@ -267,10 +205,12 @@
 
   btnClear.addEventListener('click', () => {
     isRunning = false;
-    qGrid = {};
-    entangledCells = {};
-    entanglePending = null;
     send({ type: 'clear' });
+  });
+
+  btnRandom.addEventListener('click', () => {
+    isRunning = false;
+    send({ type: 'randomize' });
   });
 
   speedInput.addEventListener('change', () => {
@@ -286,93 +226,45 @@
     }
   });
 
-  // ---- Quantum parameter sliders ----
+  // ---- Ising parameter sliders ----
   function setupParamSlider(inputId, valId, paramKey, digits) {
     const input = document.getElementById(inputId);
     const val   = document.getElementById(valId);
     input.addEventListener('input', () => {
       const v = parseFloat(input.value);
       val.textContent = v.toFixed(digits);
-      send({ type: 'set_quantum_params', params: { [paramKey]: v } });
+      send({ type: 'set_params', params: { [paramKey]: v } });
     });
     return input;
   }
 
   const paramInputs = {
-    quantum_strength:     setupParamSlider('p-quantum-strength',  'v-quantum-strength',  'quantum_strength',     2),
-    collapse_prob:        setupParamSlider('p-collapse-prob',      'v-collapse-prob',      'collapse_prob',        2),
-    tunneling_prob:       setupParamSlider('p-tunneling-prob',     'v-tunneling-prob',     'tunneling_prob',       3),
-    tunneling_decay:      setupParamSlider('p-tunneling-decay',    'v-tunneling-decay',    'tunneling_decay',      1),
-    entanglement_strength:setupParamSlider('p-entangle-strength',  'v-entangle-strength',  'entanglement_strength',2),
+    temperature:      setupParamSlider('p-temperature',      'v-temperature',      'temperature',      2),
+    coupling:         setupParamSlider('p-coupling',         'v-coupling',         'coupling',         2),
+    transverse_field: setupParamSlider('p-transverse-field', 'v-transverse-field', 'transverse_field', 2),
+    external_field:   setupParamSlider('p-external-field',   'v-external-field',   'external_field',   2),
   };
 
-  function applyQuantumStatus(q) {
+  function applyParamStatus(p) {
     const update = (key, digits) => {
       const input = paramInputs[key];
-      const val   = document.getElementById(`v-${key.replace(/_/g,'-')}`);
+      const val   = document.getElementById(`v-${key.replace(/_/g, '-')}`);
       if (input && document.activeElement !== input) {
-        input.value = q[key];
-        if (val) val.textContent = parseFloat(q[key]).toFixed(digits);
+        input.value = p[key];
+        if (val) val.textContent = parseFloat(p[key]).toFixed(digits);
       }
     };
-    update('quantum_strength',      2);
-    update('collapse_prob',         2);
-    update('tunneling_prob',        3);
-    update('tunneling_decay',       1);
-    update('entanglement_strength', 2);
+    update('temperature',      2);
+    update('coupling',         2);
+    update('transverse_field', 2);
+    update('external_field',   2);
   }
 
-  // ---- Tool selection ----
-  let currentTool = 'draw';
-  const toolPanels = {
-    superpose: document.getElementById('superpose-controls'),
-    entangle:  document.getElementById('entangle-controls'),
-  };
-
-  document.getElementById('btn-tool-draw').addEventListener('click',      () => selectTool('draw'));
-  document.getElementById('btn-tool-superpose').addEventListener('click', () => selectTool('superpose'));
-  document.getElementById('btn-tool-entangle').addEventListener('click',  () => selectTool('entangle'));
-
-  function selectTool(tool) {
-    currentTool = tool;
-    for (const btn of document.querySelectorAll('.tool-btn')) {
-      btn.classList.toggle('active', btn.id === `btn-tool-${tool}`);
-    }
-    for (const [name, panel] of Object.entries(toolPanels)) {
-      panel.classList.toggle('hidden', name !== tool);
-    }
-    if (tool !== 'entangle') {
-      entanglePending = null;
-      document.getElementById('entangle-status').textContent = 'click first cell';
-    }
-    canvas.style.cursor = tool === 'entangle' ? 'pointer' : 'crosshair';
-  }
-
-  // Superpose tool: amplitude slider
-  const amplitudeInput   = document.getElementById('amplitude-input');
-  const amplitudeDisplay = document.getElementById('amplitude-display');
-  let superposAmplitude = 0.5;
-  amplitudeInput.addEventListener('input', () => {
-    superposAmplitude = parseFloat(amplitudeInput.value);
-    amplitudeDisplay.textContent = superposAmplitude.toFixed(2);
-  });
-
-  // Entangle tool: mode toggle
-  const btnEntangleMode  = document.getElementById('btn-entangle-mode');
-  const entangleStatusEl = document.getElementById('entangle-status');
-  let entangleMode = 'correlated';
-  btnEntangleMode.addEventListener('click', () => {
-    entangleMode = entangleMode === 'correlated' ? 'anti-correlated' : 'correlated';
-    btnEntangleMode.textContent = entangleMode === 'correlated' ? 'Correlated' : 'Anti-correlated';
-    btnEntangleMode.dataset.mode = entangleMode;
-  });
-
-  // ---- Drawing / painting ----
+  // ---- Drawing ----
   let painting = false;
   let paintState = null;
   let pendingCells = [];
   let lastPaintedCell = null;
-  let entanglePending = null; // {x, y} | null
 
   function cellFromEvent(e) {
     const rect   = canvas.getBoundingClientRect();
@@ -383,14 +275,12 @@
     return [cx, cy];
   }
 
-  // --- Draw tool ---
   function paintCell(x, y) {
     if (x < 0 || x >= gridWidth || y < 0 || y >= gridHeight) return;
     const key = `${x},${y}`;
     if (lastPaintedCell === key) return;
     lastPaintedCell = key;
     grid[y][x] = paintState ? 1 : 0;
-    delete qGrid[key]; // drawing over a superposed cell collapses it
     renderCell(x, y);
     pendingCells.push([x, y, paintState]);
   }
@@ -404,106 +294,23 @@
     lastPaintedCell = null;
   }
 
-  // --- Superpose tool ---
-  function paintCellSuperpose(x, y) {
-    if (x < 0 || x >= gridWidth || y < 0 || y >= gridHeight) return;
-    const key = `${x},${y}`;
-    if (lastPaintedCell === key) return;
-    lastPaintedCell = key;
-    if (paintState) {
-      qGrid[key] = superposAmplitude;
-    } else {
-      delete qGrid[key];
-    }
-    renderCell(x, y);
-    pendingCells.push([x, y, paintState ? superposAmplitude : 0]);
-  }
-
-  function flushSuperpose() {
-    if (pendingCells.length > 0) {
-      send({ type: 'set_superposition', cells: pendingCells });
-      pendingCells = [];
-    }
-    painting = false;
-    lastPaintedCell = null;
-  }
-
-  // --- Entangle tool ---
-  function handleEntangleClick(e, x, y) {
-    if (e.button === 2) {
-      // Right-click: disentangle
-      const key = `${x},${y}`;
-      if (entangledCells[key]) {
-        const partnerKey = entangledCells[key].partner;
-        const [px, py] = partnerKey.split(',').map(Number);
-        delete entangledCells[key];
-        delete entangledCells[partnerKey];
-        send({ type: 'disentangle', x, y });
-        renderCell(x, y);
-        renderCell(px, py);
-      }
-      return;
-    }
-
-    if (entanglePending === null) {
-      entanglePending = { x, y };
-      // Draw pending highlight
-      ctx.strokeStyle = '#fbbf24';
-      ctx.lineWidth = 2;
-      ctx.strokeRect(x * CELL + 1.5, y * CELL + 1.5, CELL - 3, CELL - 3);
-      entangleStatusEl.textContent = `(${x},${y}) → click second cell`;
-    } else {
-      const { x: x1, y: y1 } = entanglePending;
-      entanglePending = null;
-      entangleStatusEl.textContent = 'click first cell';
-      if (x === x1 && y === y1) {
-        renderCell(x1, y1); // clear the highlight
-        return;
-      }
-      // Optimistic local update
-      const k1 = `${x1},${y1}`, k2 = `${x},${y}`;
-      entangledCells[k1] = { partner: k2, mode: entangleMode };
-      entangledCells[k2] = { partner: k1, mode: entangleMode };
-      send({ type: 'entangle', x1, y1, x2: x, y2: y, mode: entangleMode });
-      renderCell(x1, y1);
-      renderCell(x, y);
-    }
-  }
-
-  // ---- Canvas event routing ----
   canvas.addEventListener('mousedown', (e) => {
     const [x, y] = cellFromEvent(e);
-
-    if (currentTool === 'entangle') {
-      handleEntangleClick(e, x, y);
-      return;
-    }
-
     painting = true;
     lastPaintedCell = null;
-
-    if (currentTool === 'draw') {
-      paintState = grid[y] !== undefined && grid[y][x] === 0;
-      paintCell(x, y);
-    } else if (currentTool === 'superpose') {
-      paintState = e.button !== 2;
-      paintCellSuperpose(x, y);
-    }
+    paintState = grid[y] !== undefined && grid[y][x] === 0;
+    paintCell(x, y);
   });
 
   canvas.addEventListener('mousemove', (e) => {
     if (!painting) return;
     const [x, y] = cellFromEvent(e);
-    if (currentTool === 'draw')      paintCell(x, y);
-    else if (currentTool === 'superpose') paintCellSuperpose(x, y);
+    paintCell(x, y);
   });
 
   function flushPaint() {
     if (!painting) return;
-    if (currentTool === 'draw')      flushDraw();
-    else if (currentTool === 'superpose') flushSuperpose();
-    painting = false;
-    lastPaintedCell = null;
+    flushDraw();
   }
 
   canvas.addEventListener('mouseup',    flushPaint);
@@ -512,10 +319,10 @@
 
   // ---- Statistics ----
   const SPARKS = {
-    pop: { canvas: document.getElementById('spark-pop'), cur: document.getElementById('spark-pop-cur'), key: 'population',          color: '#34d399' },
-    exp: { canvas: document.getElementById('spark-exp'), cur: document.getElementById('spark-exp-cur'), key: 'expected_population', color: '#a5b4fc' },
-    act: { canvas: document.getElementById('spark-act'), cur: document.getElementById('spark-act-cur'), key: 'activity',            color: '#fbbf24' },
-    sup: { canvas: document.getElementById('spark-sup'), cur: document.getElementById('spark-sup-cur'), key: 'superposed',          color: '#c084fc' },
+    mag:    { canvas: document.getElementById('spark-mag'),    cur: document.getElementById('spark-mag-cur'),    key: 'magnetization',     color: '#34d399' },
+    absmag: { canvas: document.getElementById('spark-absmag'), cur: document.getElementById('spark-absmag-cur'), key: 'abs_magnetization', color: '#a5b4fc' },
+    energy: { canvas: document.getElementById('spark-energy'), cur: document.getElementById('spark-energy-cur'), key: 'energy',            color: '#fbbf24' },
+    act:    { canvas: document.getElementById('spark-act'),    cur: document.getElementById('spark-act-cur'),    key: 'activity',          color: '#f87171' },
   };
 
   function sizeSparkCanvas(c) {
@@ -541,7 +348,6 @@
     const range = (hi - lo) || 1;
     const n = data.length;
 
-    // Filled area
     x.beginPath();
     x.moveTo(0, h);
     for (let i = 0; i < n; i++) {
@@ -554,7 +360,6 @@
     x.fillStyle = color + '22';
     x.fill();
 
-    // Line
     x.beginPath();
     for (let i = 0; i < n; i++) {
       const xp = (i / (n - 1 || 1)) * w;
@@ -567,82 +372,59 @@
     x.stroke();
   }
 
-  const PHASE_CLASSES = ['extinct', 'stable', 'growing', 'shrinking', 'oscillating', 'active'];
+  const PHASE_CLASSES = ['ferromagnetic', 'paramagnetic', 'critical', 'frozen', 'oscillating'];
 
   function applyStats(s) {
-    // Phase
     const phasePill = document.getElementById('s-phase');
     const phaseTxt = (s.phase || '—').toLowerCase();
     phasePill.textContent = s.phase || '—';
     for (const cls of PHASE_CLASSES) phasePill.classList.remove(cls);
-    if (phaseTxt.startsWith('oscillating')) phasePill.classList.add('oscillating');
-    else if (PHASE_CLASSES.includes(phaseTxt)) phasePill.classList.add(phaseTxt);
+    if (PHASE_CLASSES.includes(phaseTxt)) phasePill.classList.add(phaseTxt);
+    else if (phaseTxt.startsWith('oscillating')) phasePill.classList.add('oscillating');
 
     document.getElementById('s-period').textContent = s.period > 0 ? s.period : '—';
     document.getElementById('s-steady').textContent = s.steady_generations;
 
-    // Population
-    document.getElementById('s-pop').textContent = s.population.toLocaleString();
-    document.getElementById('s-density').textContent = (s.density * 100).toFixed(2) + '%';
-    document.getElementById('s-expected').textContent = s.expected_population.toFixed(2);
-    document.getElementById('s-peak-pop').textContent = s.peak_population.toLocaleString();
-    document.getElementById('s-peak-expected').textContent = s.peak_expected_population.toFixed(2);
+    document.getElementById('s-magnetization').textContent   = (s.magnetization     ?? 0).toFixed(3);
+    document.getElementById('s-abs-magnetization').textContent = (s.abs_magnetization ?? 0).toFixed(3);
+    document.getElementById('s-energy').textContent          = (s.energy             ?? 0).toFixed(3);
+    document.getElementById('s-pop').textContent     = (s.population ?? 0).toLocaleString();
+    document.getElementById('s-density').textContent = ((s.density ?? 0) * 100).toFixed(2) + '%';
 
-    // This step
-    document.getElementById('s-births').textContent = s.births;
-    document.getElementById('s-deaths').textContent = s.deaths;
-    document.getElementById('s-activity').textContent = s.activity;
-    document.getElementById('s-collapses').textContent = s.collapses;
-    document.getElementById('s-tunnel').textContent = `${s.tunnel_in} / ${s.tunnel_out}`;
-    document.getElementById('s-ent-fires').textContent = s.entanglement_fires;
+    document.getElementById('s-births').textContent   = s.births   ?? 0;
+    document.getElementById('s-deaths').textContent   = s.deaths   ?? 0;
+    document.getElementById('s-activity').textContent = s.activity ?? 0;
 
-    // Quantum state
-    document.getElementById('s-superposed').textContent = s.superposed.toLocaleString();
-    document.getElementById('s-mean-amp').textContent = s.mean_amplitude.toFixed(3);
-    document.getElementById('s-amp-entropy').textContent = s.amplitude_entropy_bits.toFixed(2) + ' bits';
-    document.getElementById('s-ent-pairs').textContent = s.entangled_pairs;
-    document.getElementById('s-peak-superposed').textContent = s.peak_superposed.toLocaleString();
+    document.getElementById('s-components').textContent = s.components       ?? 0;
+    document.getElementById('s-largest').textContent    = s.largest_component ?? 0;
+    document.getElementById('s-center').textContent     =
+      (s.population > 0) ? `(${(s.center_x ?? 0).toFixed(1)}, ${(s.center_y ?? 0).toFixed(1)})` : '—';
+    document.getElementById('s-spread').textContent = (s.spread ?? 0).toFixed(2);
 
-    // Spatial
-    document.getElementById('s-components').textContent = s.components;
-    document.getElementById('s-largest').textContent = s.largest_component;
-    document.getElementById('s-center').textContent =
-      (s.population > 0) ? `(${s.center_x.toFixed(1)}, ${s.center_y.toFixed(1)})` : '—';
-    document.getElementById('s-spread').textContent = s.spread.toFixed(2);
+    document.getElementById('s-tot-births').textContent = (s.total_births ?? 0).toLocaleString();
+    document.getElementById('s-tot-deaths').textContent = (s.total_deaths ?? 0).toLocaleString();
+    document.getElementById('s-peak-pop').textContent   = (s.peak_population ?? 0).toLocaleString();
 
-    // Cumulative
-    document.getElementById('s-tot-births').textContent = s.total_births.toLocaleString();
-    document.getElementById('s-tot-deaths').textContent = s.total_deaths.toLocaleString();
-    document.getElementById('s-tot-collapses').textContent = s.total_collapses.toLocaleString();
-    document.getElementById('s-tot-tunnel').textContent =
-      `${s.total_tunnel_in.toLocaleString()} / ${s.total_tunnel_out.toLocaleString()}`;
-    document.getElementById('s-tot-ent').textContent = s.total_entanglement_fires.toLocaleString();
-
-    // Sparklines
     if (s.history) {
       for (const spark of Object.values(SPARKS)) {
         const data = s.history[spark.key] || [];
         drawSparkline(spark.canvas, data, spark.color);
         const last = data.length ? data[data.length - 1] : 0;
         spark.cur.textContent = (typeof last === 'number' && !Number.isInteger(last))
-          ? last.toFixed(2)
+          ? last.toFixed(3)
           : last.toLocaleString();
       }
     }
   }
 
   window.addEventListener('resize', () => {
-    // Re-render sparklines on resize so they scale to new width
-    for (const spark of Object.values(SPARKS)) {
-      sizeSparkCanvas(spark.canvas);
-    }
+    for (const spark of Object.values(SPARKS)) sizeSparkCanvas(spark.canvas);
   });
 
   // ===================================================================
-  // Results viewer — heatmap of a metric over two swept parameter axes
+  // Results viewer
   // ===================================================================
-  const RV_PARAMS = ['tunneling_prob', 'tunneling_decay', 'collapse_prob',
-                     'entanglement_strength', 'quantum_strength'];
+  const RV_PARAMS = ['temperature', 'transverse_field', 'coupling', 'external_field'];
   const VIRIDIS = [[68, 1, 84], [59, 82, 139], [33, 145, 140], [94, 201, 98], [253, 231, 37]];
   const RV_CATS = ['#60a5fa', '#34d399', '#fbbf24', '#f87171', '#c084fc',
                    '#22d3ee', '#fb923c', '#a3e635', '#f472b6', '#94a3b8'];
@@ -658,8 +440,8 @@
   const rvTooltip   = document.getElementById('rv-tooltip');
   const rvLegend    = document.getElementById('rv-legend');
 
-  let rvState = null;   // {header, rows, sweptParams, axisVals, metrics}
-  let rvCells = null;   // last-rendered layout for tooltip hit-testing
+  let rvState = null;
+  let rvCells = null;
   let rvLoadedOnce = false;
 
   function viridis(t) {
@@ -739,7 +521,7 @@
       const s = [...vals].sort((a, b) => a - b), m = s.length >> 1;
       return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2;
     }
-    return vals.reduce((a, b) => a + b, 0) / vals.length; // mean
+    return vals.reduce((a, b) => a + b, 0) / vals.length;
   }
 
   function rvMode(arr) {
@@ -754,7 +536,6 @@
   }
 
   function rvNormPhase(metric, v) {
-    // Collapse "oscillating (p=7)" -> "oscillating" so phase colours stay to 6.
     return (metric === 'phase' && typeof v === 'string') ? v.split(' (')[0] : v;
   }
 
@@ -788,7 +569,8 @@
       rvMetricSel.innerHTML = metricNames
         .map(m => `<option value="${m}">${m}${metrics[m] === 'categorical' ? ' (cat)' : ''}</option>`)
         .join('');
-      if (metricNames.includes('population')) rvMetricSel.value = 'population';
+      if (metricNames.includes('abs_magnetization')) rvMetricSel.value = 'abs_magnetization';
+      else if (metricNames.includes('magnetization')) rvMetricSel.value = 'magnetization';
 
       rvXSel.innerHTML = sweptParams.length
         ? sweptParams.map(p => `<option value="${p}">${p}</option>`).join('')
@@ -821,7 +603,7 @@
   }
 
   function rvDraw() {
-    const ctx = rvCanvas.getContext('2d');
+    const ctx2 = rvCanvas.getContext('2d');
     if (!rvState || !rvMetricSel.value || !rvXSel.value) {
       rvCells = null;
       rvCanvas.width = 1; rvCanvas.height = 1;
@@ -876,54 +658,54 @@
     const dpr = window.devicePixelRatio || 1;
     rvCanvas.width = cssW * dpr; rvCanvas.height = cssH * dpr;
     rvCanvas.style.width = cssW + 'px'; rvCanvas.style.height = cssH + 'px';
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    ctx.clearRect(0, 0, cssW, cssH);
+    ctx2.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx2.clearRect(0, 0, cssW, cssH);
 
     for (let ix = 0; ix < nx; ix++) {
       for (let iy = 0; iy < ny; iy++) {
         const k = ix + '|' + iy;
         const px = L + ix * cw, py = Tm + (ny - 1 - iy) * ch;
-        if (!cellVal.has(k)) { ctx.fillStyle = '#0b1220'; ctx.fillRect(px, py, cw, ch); continue; }
+        if (!cellVal.has(k)) { ctx2.fillStyle = '#0b1220'; ctx2.fillRect(px, py, cw, ch); continue; }
         const v = cellVal.get(k);
-        ctx.fillStyle = mtype === 'numeric' ? viridis((v - vmin) / (vmax - vmin)) : catColor.get(v);
-        ctx.fillRect(px, py, cw, ch);
+        ctx2.fillStyle = mtype === 'numeric' ? viridis((v - vmin) / (vmax - vmin)) : catColor.get(v);
+        ctx2.fillRect(px, py, cw, ch);
       }
     }
 
     if (cw >= 10 && ch >= 10) {
-      ctx.strokeStyle = 'rgba(15,23,42,0.6)'; ctx.lineWidth = 1;
+      ctx2.strokeStyle = 'rgba(15,23,42,0.6)'; ctx2.lineWidth = 1;
       for (let ix = 0; ix <= nx; ix++) {
-        ctx.beginPath(); ctx.moveTo(L + ix * cw, Tm); ctx.lineTo(L + ix * cw, Tm + ny * ch); ctx.stroke();
+        ctx2.beginPath(); ctx2.moveTo(L + ix * cw, Tm); ctx2.lineTo(L + ix * cw, Tm + ny * ch); ctx2.stroke();
       }
       for (let iy = 0; iy <= ny; iy++) {
-        ctx.beginPath(); ctx.moveTo(L, Tm + iy * ch); ctx.lineTo(L + nx * cw, Tm + iy * ch); ctx.stroke();
+        ctx2.beginPath(); ctx2.moveTo(L, Tm + iy * ch); ctx2.lineTo(L + nx * cw, Tm + iy * ch); ctx2.stroke();
       }
     }
 
-    ctx.fillStyle = '#9ca3af'; ctx.font = '9px ui-monospace, monospace';
-    ctx.textAlign = 'center'; ctx.textBaseline = 'top';
+    ctx2.fillStyle = '#9ca3af'; ctx2.font = '9px ui-monospace, monospace';
+    ctx2.textAlign = 'center'; ctx2.textBaseline = 'top';
     const xEvery = Math.max(1, Math.ceil(nx / 10));
     for (let ix = 0; ix < nx; ix += xEvery) {
-      ctx.fillText(rvFmt(rvState.axisVals[xP].get(xs[ix])), L + ix * cw + cw / 2, Tm + ny * ch + 4);
+      ctx2.fillText(rvFmt(rvState.axisVals[xP].get(xs[ix])), L + ix * cw + cw / 2, Tm + ny * ch + 4);
     }
     if (yP) {
-      ctx.textAlign = 'right'; ctx.textBaseline = 'middle';
+      ctx2.textAlign = 'right'; ctx2.textBaseline = 'middle';
       const yEvery = Math.max(1, Math.ceil(ny / 12));
       for (let iy = 0; iy < ny; iy += yEvery) {
-        ctx.fillText(rvFmt(rvState.axisVals[yP].get(ys[iy])), L - 5, Tm + (ny - 1 - iy) * ch + ch / 2);
+        ctx2.fillText(rvFmt(rvState.axisVals[yP].get(ys[iy])), L - 5, Tm + (ny - 1 - iy) * ch + ch / 2);
       }
     }
 
-    ctx.fillStyle = '#cbd5e1'; ctx.font = '10px ui-monospace, monospace';
-    ctx.textAlign = 'center'; ctx.textBaseline = 'bottom';
-    ctx.fillText(xP, L + nx * cw / 2, cssH - 4);
+    ctx2.fillStyle = '#cbd5e1'; ctx2.font = '10px ui-monospace, monospace';
+    ctx2.textAlign = 'center'; ctx2.textBaseline = 'bottom';
+    ctx2.fillText(xP, L + nx * cw / 2, cssH - 4);
     if (yP) {
-      ctx.save();
-      ctx.translate(12, Tm + ny * ch / 2);
-      ctx.rotate(-Math.PI / 2);
-      ctx.textAlign = 'center'; ctx.textBaseline = 'top';
-      ctx.fillText(yP, 0, 0);
-      ctx.restore();
+      ctx2.save();
+      ctx2.translate(12, Tm + ny * ch / 2);
+      ctx2.rotate(-Math.PI / 2);
+      ctx2.textAlign = 'center'; ctx2.textBaseline = 'top';
+      ctx2.fillText(yP, 0, 0);
+      ctx2.restore();
     }
 
     if (mtype === 'numeric') {
@@ -965,55 +747,43 @@
   rvCanvas.addEventListener('mouseleave', () => rvTooltip.classList.add('hidden'));
 
   rvCanvas.addEventListener('click', (e) => {
+    if (!rvCells || !rvState) return;
     const rect = rvCanvas.getBoundingClientRect();
     const mx = e.clientX - rect.left, my = e.clientY - rect.top;
-    console.log('[rv-click] mx=', mx.toFixed(1), 'my=', my.toFixed(1),
-                'rvCells=', !!rvCells, 'rvState=', !!rvState);
-    if (!rvCells || !rvState) return;
     const { L, Tm, cw, ch, nx, ny, xs, ys, xP, yP, cellVal } = rvCells;
     const ix = Math.floor((mx - L) / cw);
     const row = Math.floor((my - Tm) / ch);
     const iy = ny - 1 - row;
-    console.log('[rv-click] ix=', ix, 'row=', row, 'iy=', iy,
-                'inBounds=', ix >= 0 && ix < nx && row >= 0 && row < ny,
-                'hasCell=', cellVal.has(ix + '|' + iy));
     if (ix < 0 || ix >= nx || row < 0 || row >= ny) return;
     if (!cellVal.has(ix + '|' + iy)) return;
 
-    // Find any CSV row that maps to this heatmap cell.
     const matchRow = rvState.rows.find(r => {
       if (r['idx_' + xP] !== xs[ix]) return false;
       if (yP && r['idx_' + yP] !== ys[iy]) return false;
       return true;
     });
-    if (!matchRow) { console.warn('load_seed: no matching row for', ix, iy); return; }
+    if (!matchRow) return;
 
     const seedName = matchRow.seed_name;
     if (!seedName || typeof seedName !== 'string') {
-      console.warn('load_seed: row has no seed_name', matchRow);
       rvNote.textContent = 'Cannot load: CSV has no seed_name column';
       rvNote.className = 'rv-note warn';
       return;
     }
 
     const params = {
-      tunneling_prob:        matchRow.p_tunneling_prob        ?? 0,
-      tunneling_decay:       matchRow.p_tunneling_decay       ?? 1.5,
-      collapse_prob:         matchRow.p_collapse_prob         ?? 0.05,
-      entanglement_strength: matchRow.p_entanglement_strength ?? 1.0,
-      quantum_strength:      matchRow.p_quantum_strength      ?? 1.0,
+      temperature:      matchRow.p_temperature      ?? 2.5,
+      coupling:         matchRow.p_coupling         ?? 1.0,
+      transverse_field: matchRow.p_transverse_field ?? 0.0,
+      external_field:   matchRow.p_external_field   ?? 0.0,
     };
 
-    console.log('load_seed:', seedName, params);
     send({ type: 'load_seed', name: seedName, params });
 
-    // Optimistic feedback in the note bar.
     const xv = rvFmt(rvState.axisVals[xP].get(xs[ix]));
     const yv = yP ? `, ${yP}=${rvFmt(rvState.axisVals[yP].get(ys[iy]))}` : '';
     rvNote.textContent = `Loading: ${xP}=${xv}${yv} — scroll up to watch`;
     rvNote.className = 'rv-note';
-
-    // Scroll the board into view so the user can watch immediately.
     document.getElementById('canvas').scrollIntoView({ behavior: 'smooth', block: 'start' });
   });
 
@@ -1077,13 +847,12 @@
     if (sweepRunning) return;
     document.getElementById('experiment-panel').open = true;
     const divisions = Math.max(2, parseInt(sweepDivisions.value, 10) || 10);
-    const maxGens   = Math.max(10, parseInt(sweepMaxGens.value, 10) || 10000);
+    const maxGens   = Math.max(10, parseInt(sweepMaxGens.value, 10) || 1000);
     setSweepRunning(true);
     sweepStatus.className = '';
     sweepStatus.textContent = 'starting…';
     sweepBarFill.style.width = '0%';
     sweepNotes.textContent = '';
-    // Pause the live sim locally too (server also pauses).
     isRunning = false;
     send({ type: 'run_sweep', divisions, max_gens: maxGens });
   });
@@ -1108,7 +877,7 @@
     sweepStatus.textContent = `resuming ${name}…`;
     sweepBarFill.style.width = '0%';
     sweepNotes.textContent = '';
-    isRunning = false; // server pauses the live sim; mirror locally
+    isRunning = false;
     send({ type: 'resume_sweep', name });
   });
 
@@ -1122,8 +891,7 @@
     switch (msg.type) {
       case 'seed_saved':
         sweepStatus.className = '';
-        sweepStatus.textContent =
-          `seed saved: ${msg.cells} cells, ${msg.superposed} superposed, ${msg.entangled} entangled pairs`;
+        sweepStatus.textContent = `seed saved: ${msg.cells} cells`;
         break;
 
       case 'sweep_started':
@@ -1166,7 +934,6 @@
           const where = msg.out ? msg.out.split(/[\\/]/).pop() : 'results/';
           const rows = (msg.rows != null) ? `${msg.rows.toLocaleString()} rows → ` : '';
           sweepStatus.textContent = `done in ${fmtTime(msg.elapsed || 0)} · ${rows}results/${where}`;
-          // Surface the fresh results in the viewer automatically.
           document.getElementById('results-panel').open = true;
           rvLoadedOnce = true;
           rvFetchFiles(true);

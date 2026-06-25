@@ -15,76 +15,58 @@ import (
 	"time"
 )
 
-const steadyThresh = 5 // consecutive unchanged gens => fixed point (deterministic only)
+// steadyThresh: consecutive steps with |ΔM| < magEpsilon → magnetization converged.
+const steadyThresh = 50
 
-// paramOrder is the canonical sweep-axis order; it fixes config_index numbering
-// (the last axis varies fastest, matching Python's itertools.product).
+// paramOrder fixes the config_index numbering (last axis varies fastest).
 var paramOrder = []string{
-	"tunneling_prob", "tunneling_decay", "collapse_prob",
-	"entanglement_strength", "quantum_strength",
+	"temperature", "transverse_field", "coupling", "external_field",
 }
 
 // ranges are the inclusive (min, max) sweep ranges per parameter.
 var ranges = map[string][2]float64{
-	"tunneling_prob":        {0.0, 0.3},
-	"tunneling_decay":       {0.2, 5.0},
-	"collapse_prob":         {0.0, 1.0},
-	"entanglement_strength": {0.0, 1.0},
-	"quantum_strength":      {0.0, 1.0},
+	"temperature":     {0.5, 5.0},
+	"transverse_field": {0.0, 3.0},
+	"coupling":        {0.5, 2.0},
+	"external_field":  {-1.0, 1.0},
 }
 
-// baseParams are the neutral defaults applied to every config; swept axes
-// override these.
+// Base defaults applied to every config; swept axes override these.
 const (
-	baseTunnelingProb   = 0.0
-	baseTunnelingDecay  = 1.5
-	baseCollapseProb    = 0.05
-	baseEntStrength     = 1.0
-	baseQuantumStrength = 1.0
+	baseTemperature     = 2.5
+	baseTransverseField = 0.0
+	baseCoupling        = 1.0
+	baseExternalField   = 0.0
 )
 
-// FIELDNAMES is the CSV column order (matches the Python sweep exactly).
+// FIELDNAMES is the CSV column order for Ising sweeps.
 var FIELDNAMES = []string{
 	"seed_name", "config_index",
-	"p_tunneling_prob", "p_tunneling_decay", "p_collapse_prob",
-	"p_entanglement_strength", "p_quantum_strength",
-	"idx_tunneling_prob", "idx_tunneling_decay", "idx_collapse_prob",
-	"idx_entanglement_strength", "idx_quantum_strength",
+	"p_temperature", "p_transverse_field", "p_coupling", "p_external_field",
+	"idx_temperature", "idx_transverse_field", "idx_coupling", "idx_external_field",
 	"generations_run", "termination", "detected_period",
-	"gens_to_extinct", "gens_to_stable",
-	"population", "density", "expected_population", "mean_population",
-	"superposed", "mean_amplitude", "amplitude_entropy_bits", "entangled_pairs",
+	"gens_to_ordered", "gens_to_stable",
+	"population", "density",
+	"magnetization", "abs_magnetization", "energy",
+	"mean_magnetization", "mean_abs_magnetization", "mean_energy",
 	"components", "largest_component", "center_x", "center_y", "spread",
 	"phase", "steady_generations",
-	"peak_population", "peak_expected_population", "peak_superposed",
-	"total_births", "total_deaths", "total_collapses",
-	"total_tunnel_in", "total_tunnel_out", "total_entanglement_fires",
+	"peak_population",
+	"total_births", "total_deaths",
 }
 
 // ---------------------------------------------------------------------------
 // Seed
 // ---------------------------------------------------------------------------
 
-type SeedSuper struct {
-	X, Y int
-	Amp  float64
-}
-
-type SeedEnt struct {
-	X1, Y1, X2, Y2 int
-	Mode           string
-}
-
 type Seed struct {
 	Name          string
 	Width, Height int
 	Cells         [][2]int
-	Superposed    []SeedSuper
-	Entangled     []SeedEnt
 }
 
-// seedJSON is the on-disk representation, using the mixed-array format that the
-// original Python tooling reads and writes.
+// seedJSON is the on-disk representation. superposed/entangled fields are read
+// but ignored (kept for file-format compatibility with old seeds).
 type seedJSON struct {
 	Name       string  `json:"name"`
 	Width      int     `json:"width"`
@@ -112,46 +94,21 @@ func loadSeedFile(path string) (*Seed, error) {
 			seed.Cells = append(seed.Cells, [2]int{toInt(c[0]), toInt(c[1])})
 		}
 	}
-	for _, sp := range sj.Superposed {
-		if len(sp) >= 3 {
-			seed.Superposed = append(seed.Superposed, SeedSuper{toInt(sp[0]), toInt(sp[1]), toFloat(sp[2])})
-		}
-	}
-	for _, en := range sj.Entangled {
-		if len(en) >= 4 {
-			mode := "correlated"
-			if len(en) > 4 {
-				if m, ok := en[4].(string); ok {
-					mode = m
-				}
-			}
-			seed.Entangled = append(seed.Entangled, SeedEnt{toInt(en[0]), toInt(en[1]), toInt(en[2]), toInt(en[3]), mode})
-		}
-	}
 	return seed, nil
 }
 
-// writeFile serializes the seed to seeds/<name>.json in the Python-compatible
-// mixed-array format, with empty collections as [] rather than null.
+// writeFile serializes the seed to path in the standard JSON format.
 func (s *Seed) writeFile(path string) error {
 	cells := make([][2]int, 0, len(s.Cells))
 	cells = append(cells, s.Cells...)
-	superposed := make([][3]any, 0, len(s.Superposed))
-	for _, sp := range s.Superposed {
-		superposed = append(superposed, [3]any{sp.X, sp.Y, sp.Amp})
-	}
-	entangled := make([][5]any, 0, len(s.Entangled))
-	for _, en := range s.Entangled {
-		entangled = append(entangled, [5]any{en.X1, en.Y1, en.X2, en.Y2, en.Mode})
-	}
 	dto := struct {
 		Name       string   `json:"name"`
 		Width      int      `json:"width"`
 		Height     int      `json:"height"`
 		Cells      [][2]int `json:"cells"`
-		Superposed [][3]any `json:"superposed"`
-		Entangled  [][5]any `json:"entangled"`
-	}{s.Name, s.Width, s.Height, cells, superposed, entangled}
+		Superposed []any    `json:"superposed"`
+		Entangled  []any    `json:"entangled"`
+	}{s.Name, s.Width, s.Height, cells, []any{}, []any{}}
 	data, err := json.Marshal(dto)
 	if err != nil {
 		return err
@@ -159,15 +116,14 @@ func (s *Seed) writeFile(path string) error {
 	return os.WriteFile(path, data, 0644)
 }
 
+// applySeed loads the seed's +1 spin positions onto the engine.
+// If cells is empty the engine keeps its random (hot-start) state from NewEngine.
 func applySeed(e *Engine, seed *Seed) {
+	if len(seed.Cells) == 0 {
+		return // hot start: NewEngine already randomized
+	}
 	for _, c := range seed.Cells {
 		e.SetCell(c[0], c[1], true)
-	}
-	for _, sp := range seed.Superposed {
-		e.SetSuperposition(sp.X, sp.Y, sp.Amp)
-	}
-	for _, en := range seed.Entangled {
-		e.AddEntanglement(en.X1, en.Y1, en.X2, en.Y2, en.Mode)
 	}
 }
 
@@ -191,73 +147,55 @@ func linspace(a, b float64, n int) []float64 {
 	return out
 }
 
+// detectAxes returns the sweep axes for a given seed.
+// Default: temperature × transverse_field (the TFIM phase diagram).
+// Full mode: all four Ising parameters.
 func detectAxes(seed *Seed, divisions int, full bool) ([]Axis, []string) {
-	var notes []string
-	var axes []Axis
-
 	if full {
+		axes := make([]Axis, 0, len(paramOrder))
 		for _, name := range paramOrder {
 			r := ranges[name]
 			axes = append(axes, Axis{name, linspace(r[0], r[1], divisions)})
 		}
-		notes = append(notes, fmt.Sprintf("full grid: all %d params x %d divisions", len(axes), divisions))
-		return axes, notes
+		return axes, []string{fmt.Sprintf("full grid: all %d params × %d divisions", len(axes), divisions)}
 	}
-
-	hasCells := len(seed.Cells) > 0 || len(seed.Superposed) > 0
-	hasSup := len(seed.Superposed) > 0
-	hasEnt := len(seed.Entangled) > 0
-
-	if hasCells {
-		r := ranges["tunneling_prob"]
-		axes = append(axes, Axis{"tunneling_prob", linspace(r[0], r[1], divisions)})
-		r = ranges["tunneling_decay"]
-		axes = append(axes, Axis{"tunneling_decay", linspace(r[0], r[1], divisions)})
-	} else {
-		notes = append(notes, "seed is empty: nothing to sweep")
+	// Adaptive default: T × Γ — the TFIM quantum phase diagram.
+	// T_c ≈ 2.27 (classical), Γ_c ≈ 3.04 (quantum critical point) for J=1.
+	axes := []Axis{
+		{"temperature", linspace(ranges["temperature"][0], ranges["temperature"][1], divisions)},
+		{"transverse_field", linspace(ranges["transverse_field"][0], ranges["transverse_field"][1], divisions)},
 	}
-	if hasSup {
-		r := ranges["collapse_prob"]
-		axes = append(axes, Axis{"collapse_prob", linspace(r[0], r[1], divisions)})
-	} else {
-		notes = append(notes, "collapse_prob held fixed (no superposed cells in seed)")
-	}
-	if hasEnt {
-		r := ranges["entanglement_strength"]
-		axes = append(axes, Axis{"entanglement_strength", linspace(r[0], r[1], divisions)})
-	} else {
-		notes = append(notes, "entanglement_strength held fixed (no entangled pairs in seed)")
-	}
-	notes = append(notes, "quantum_strength held at 1.0 (redundant with tunneling/entanglement)")
-	return axes, notes
+	return axes, []string{"T × Γ phase diagram (J=1, B=0); T_c≈2.27, Γ_c≈3.04 for J=1"}
 }
 
-// Config is one point in the parameter sweep. Idx fields are -1 when the axis is
-// not swept (rendered as an empty CSV cell).
+// Config is one point in the parameter sweep.
 type Config struct {
-	Index                                                                                    int
-	TunnelingProb, TunnelingDecay, CollapseProb, EntanglementStrength, QuantumStrength       float64
-	IdxTunnelingProb, IdxTunnelingDecay, IdxCollapseProb, IdxEntStrength, IdxQuantumStrength int
+	Index           int
+	Temperature     float64
+	TransverseField float64
+	Coupling        float64
+	ExternalField   float64
+	IdxTemperature  int
+	IdxTransField   int
+	IdxCoupling     int
+	IdxExtField     int
 }
 
 func (cfg *Config) setAxis(name string, value float64, idx int) {
 	switch name {
-	case "tunneling_prob":
-		cfg.TunnelingProb, cfg.IdxTunnelingProb = value, idx
-	case "tunneling_decay":
-		cfg.TunnelingDecay, cfg.IdxTunnelingDecay = value, idx
-	case "collapse_prob":
-		cfg.CollapseProb, cfg.IdxCollapseProb = value, idx
-	case "entanglement_strength":
-		cfg.EntanglementStrength, cfg.IdxEntStrength = value, idx
-	case "quantum_strength":
-		cfg.QuantumStrength, cfg.IdxQuantumStrength = value, idx
+	case "temperature":
+		cfg.Temperature, cfg.IdxTemperature = value, idx
+	case "transverse_field":
+		cfg.TransverseField, cfg.IdxTransField = value, idx
+	case "coupling":
+		cfg.Coupling, cfg.IdxCoupling = value, idx
+	case "external_field":
+		cfg.ExternalField, cfg.IdxExtField = value, idx
 	}
 }
 
-// buildConfigs enumerates the Cartesian product of all axes. The last axis
-// varies fastest so config_index matches Python's itertools.product ordering
-// (required for --resume compatibility).
+// buildConfigs enumerates the Cartesian product of all axes.
+// Last axis varies fastest (matches Python itertools.product for resume compat).
 func buildConfigs(axes []Axis) []Config {
 	total := 1
 	for _, a := range axes {
@@ -266,17 +204,15 @@ func buildConfigs(axes []Axis) []Config {
 	configs := make([]Config, 0, total)
 	for i := 0; i < total; i++ {
 		cfg := Config{
-			Index:                i,
-			TunnelingProb:        baseTunnelingProb,
-			TunnelingDecay:       baseTunnelingDecay,
-			CollapseProb:         baseCollapseProb,
-			EntanglementStrength: baseEntStrength,
-			QuantumStrength:      baseQuantumStrength,
-			IdxTunnelingProb:     -1,
-			IdxTunnelingDecay:    -1,
-			IdxCollapseProb:      -1,
-			IdxEntStrength:       -1,
-			IdxQuantumStrength:   -1,
+			Index:           i,
+			Temperature:     baseTemperature,
+			TransverseField: baseTransverseField,
+			Coupling:        baseCoupling,
+			ExternalField:   baseExternalField,
+			IdxTemperature:  -1,
+			IdxTransField:   -1,
+			IdxCoupling:     -1,
+			IdxExtField:     -1,
 		}
 		rem := i
 		for a := len(axes) - 1; a >= 0; a-- {
@@ -295,9 +231,6 @@ func buildConfigs(axes []Axis) []Config {
 // ---------------------------------------------------------------------------
 
 func newRNGForConfig() *mrand.Rand {
-	// math/rand/v2's top-level source is auto-seeded at startup, so each config
-	// gets an independent, non-reproducible stream (matching Python's unseeded
-	// random module).
 	return mrand.New(mrand.NewPCG(mrand.Uint64(), mrand.Uint64()))
 }
 
@@ -308,26 +241,33 @@ func idxStr(i int) string {
 	return strconv.Itoa(i)
 }
 
+const orderedThresh = 0.9 // |M| above this → ferromagnetic
+
 func runConfig(ctx context.Context, seed *Seed, cfg Config, maxGens int) []string {
 	e := NewEngine(seed.Width, seed.Height, newRNGForConfig())
-	applySeed(e, seed)
-	e.TunnelingProb = cfg.TunnelingProb
-	e.TunnelingDecay = cfg.TunnelingDecay
-	e.CollapseProb = cfg.CollapseProb
-	e.EntanglementStrength = cfg.EntanglementStrength
-	e.QuantumStrength = cfg.QuantumStrength
+	// Clear to all-down, then apply seed cells.
+	e.Clear()
+	if len(seed.Cells) > 0 {
+		applySeed(e, seed)
+	} else {
+		e.randomize() // empty seed → hot start
+	}
+	e.Coupling = cfg.Coupling
+	e.Temperature = cfg.Temperature
+	e.TransverseField = cfg.TransverseField
+	e.ExternalField = cfg.ExternalField
 	e.StatsLight = true
 
-	// A config is deterministic (so fixed-point / cycle detection is valid) only
-	// when no stochastic source is active.
-	effTunnel := cfg.TunnelingProb * cfg.QuantumStrength
-	effEnt := cfg.EntanglementStrength * cfg.QuantumStrength
-	deterministic := effTunnel == 0.0 && len(seed.Superposed) == 0 &&
-		(len(seed.Entangled) == 0 || effEnt == 0.0)
+	// Burn in the first quarter of steps; average observables over the rest.
+	burnIn := maxGens / 4
+	if burnIn < 1 {
+		burnIn = 1
+	}
 
-	sumPop := 0
+	var sumMag, sumAbsMag, sumEnergy float64
+	nMeas := 0
 	termination := "max_gens"
-	gensToExtinct := -1
+	gensToOrdered := -1
 	gensToStable := -1
 
 	for g := 1; g <= maxGens; g++ {
@@ -335,39 +275,38 @@ func runConfig(ctx context.Context, seed *Seed, cfg Config, maxGens int) []strin
 			break
 		}
 		res := e.Step()
-		s := res.Stats
-		sumPop += s.Population
+		st := res.Stats
 
-		if s.Population == 0 && s.Superposed == 0 {
-			termination = "extinct"
-			gensToExtinct = g
-			break
+		if g > burnIn {
+			sumMag += st.Magnetization
+			sumAbsMag += st.AbsMagnetization
+			sumEnergy += st.Energy
+			nMeas++
 		}
-		if deterministic && (s.Period > 0 || s.SteadyGenerations >= steadyThresh) {
-			if s.Period > 1 {
-				termination = "cycle"
-			} else {
-				termination = "fixed_point"
-			}
+
+		if gensToOrdered < 0 && st.AbsMagnetization > orderedThresh {
+			gensToOrdered = g
+		}
+
+		if st.SteadyGenerations >= steadyThresh {
+			termination = "stable"
 			gensToStable = g
 			break
 		}
 	}
 
-	final := e.Stats.Finalize(e.Grid)
-	gensRun := e.Generation
-	meanPop := 0.0
-	if gensRun > 0 {
-		meanPop = roundN(float64(sumPop)/float64(gensRun), 3)
+	if gensToOrdered >= 0 && termination == "max_gens" {
+		termination = "ordered"
 	}
 
-	gensExtinctStr := ""
-	if gensToExtinct >= 0 {
-		gensExtinctStr = strconv.Itoa(gensToExtinct)
-	}
-	gensStableStr := ""
-	if gensToStable >= 0 {
-		gensStableStr = strconv.Itoa(gensToStable)
+	final := e.Stats.Finalize(e.Grid)
+	gensRun := e.Generation
+
+	meanMag, meanAbsMag, meanEnergy := 0.0, 0.0, 0.0
+	if nMeas > 0 {
+		meanMag = roundN(sumMag/float64(nMeas), 4)
+		meanAbsMag = roundN(sumAbsMag/float64(nMeas), 4)
+		meanEnergy = roundN(sumEnergy/float64(nMeas), 4)
 	}
 
 	deref := func(p *int) int {
@@ -386,29 +325,27 @@ func runConfig(ctx context.Context, seed *Seed, cfg Config, maxGens int) []strin
 	return []string{
 		seed.Name,
 		strconv.Itoa(cfg.Index),
-		pyFloat(cfg.TunnelingProb),
-		pyFloat(cfg.TunnelingDecay),
-		pyFloat(cfg.CollapseProb),
-		pyFloat(cfg.EntanglementStrength),
-		pyFloat(cfg.QuantumStrength),
-		idxStr(cfg.IdxTunnelingProb),
-		idxStr(cfg.IdxTunnelingDecay),
-		idxStr(cfg.IdxCollapseProb),
-		idxStr(cfg.IdxEntStrength),
-		idxStr(cfg.IdxQuantumStrength),
+		pyFloat(cfg.Temperature),
+		pyFloat(cfg.TransverseField),
+		pyFloat(cfg.Coupling),
+		pyFloat(cfg.ExternalField),
+		idxStr(cfg.IdxTemperature),
+		idxStr(cfg.IdxTransField),
+		idxStr(cfg.IdxCoupling),
+		idxStr(cfg.IdxExtField),
 		strconv.Itoa(gensRun),
 		termination,
 		strconv.Itoa(final.Period),
-		gensExtinctStr,
-		gensStableStr,
+		idxStr(gensToOrdered),
+		idxStr(gensToStable),
 		strconv.Itoa(final.Population),
 		pyFloat(final.Density),
-		pyFloat(final.ExpectedPopulation),
-		pyFloat(meanPop),
-		strconv.Itoa(final.Superposed),
-		pyFloat(final.MeanAmplitude),
-		pyFloat(final.AmplitudeEntropyBits),
-		strconv.Itoa(final.EntangledPairs),
+		pyFloat(final.Magnetization),
+		pyFloat(final.AbsMagnetization),
+		pyFloat(final.Energy),
+		pyFloat(meanMag),
+		pyFloat(meanAbsMag),
+		pyFloat(meanEnergy),
 		strconv.Itoa(deref(final.Components)),
 		strconv.Itoa(deref(final.LargestComponent)),
 		pyFloat(derefF(final.CenterX)),
@@ -417,19 +354,13 @@ func runConfig(ctx context.Context, seed *Seed, cfg Config, maxGens int) []strin
 		final.Phase,
 		strconv.Itoa(final.SteadyGenerations),
 		strconv.Itoa(final.PeakPopulation),
-		pyFloat(final.PeakExpectedPopulation),
-		strconv.Itoa(final.PeakSuperposed),
 		strconv.Itoa(final.TotalBirths),
 		strconv.Itoa(final.TotalDeaths),
-		strconv.Itoa(final.TotalCollapses),
-		strconv.Itoa(final.TotalTunnelIn),
-		strconv.Itoa(final.TotalTunnelOut),
-		strconv.Itoa(final.TotalEntanglementFires),
 	}
 }
 
 // ---------------------------------------------------------------------------
-// Sweep driver (in-process worker pool)
+// Sweep driver
 // ---------------------------------------------------------------------------
 
 func defaultWorkers() int {
@@ -478,8 +409,6 @@ func loadDoneIndices(outPath string) map[int]bool {
 // Resume metadata
 // ---------------------------------------------------------------------------
 
-// sweepMeta is a small sidecar written next to each CSV so a sweep can be
-// resumed exactly (seed, grid resolution, and cap), without re-deriving them.
 type sweepMeta struct {
 	SeedName  string `json:"seed_name"`
 	Divisions int    `json:"divisions"`
@@ -510,10 +439,7 @@ func readMeta(csvPath string) (sweepMeta, bool) {
 	return m, true
 }
 
-// inferFromCSV reconstructs the sweep parameters from a finished/partial CSV
-// when no meta sidecar exists (e.g. CSVs produced before resume support). The
-// seed name, swept-axis sizes, full-mode flag, and generation cap are all
-// recoverable from the rows the workers already wrote.
+// inferFromCSV reconstructs sweep parameters from a CSV when no meta sidecar exists.
 func inferFromCSV(csvPath string) (seedName string, divisions, maxGens int, full bool, err error) {
 	f, err := os.Open(csvPath)
 	if err != nil {
@@ -541,8 +467,8 @@ func inferFromCSV(csvPath string) (seedName string, divisions, maxGens int, full
 		return ""
 	}
 	idxCols := []string{
-		"idx_tunneling_prob", "idx_tunneling_decay", "idx_collapse_prob",
-		"idx_entanglement_strength", "idx_quantum_strength",
+		"idx_temperature", "idx_transverse_field",
+		"idx_coupling", "idx_external_field",
 	}
 	maxIdx := -1
 	for _, row := range rows[1:] {
@@ -564,28 +490,21 @@ func inferFromCSV(csvPath string) (seedName string, divisions, maxGens int, full
 	if divisions < 2 {
 		divisions = 2
 	}
-	// Only full-mode sweeps vary quantum_strength, so its presence is a reliable
-	// signal that all five axes were swept (matters for config_index alignment).
-	full = false
+	// Full mode swept coupling or external_field.
 	for _, row := range rows[1:] {
-		if get(row, "idx_quantum_strength") != "" {
+		if get(row, "idx_coupling") != "" || get(row, "idx_external_field") != "" {
 			full = true
 			break
 		}
 	}
 	if maxGens < 1 {
-		maxGens = 10000
+		maxGens = 1000
 	}
 	return
 }
 
-// emitFunc receives progress events. The server wraps each as a sweep_<type>
-// broadcast; the CLI renders human-readable progress.
 type emitFunc func(typ string, payload map[string]any)
 
-// runSweep executes the full parameter sweep with a goroutine worker pool,
-// streaming rows to outPath and progress via emit. mgr (if non-nil) is marked
-// finished on return. It honours ctx cancellation.
 func runSweep(ctx context.Context, seed *Seed, divisions, maxGens, workers int,
 	outPath string, full, resume bool, emit emitFunc, mgr *SweepManager) {
 
@@ -609,8 +528,6 @@ func runSweep(ctx context.Context, seed *Seed, divisions, maxGens, workers int,
 		pending = append(pending, c)
 	}
 
-	// Record how to resume this CSV later (fresh runs only — never clobber the
-	// original parameters when appending to an existing sweep).
 	if !resume {
 		writeMeta(outPath, seed.Name, divisions, maxGens, full)
 	}
@@ -655,7 +572,6 @@ func runSweep(ctx context.Context, seed *Seed, divisions, maxGens, workers int,
 	jobs := make(chan Config)
 	results := make(chan []string, workers)
 
-	// Workers
 	workerDone := make(chan struct{}, workers)
 	for i := 0; i < workers; i++ {
 		go func() {
@@ -668,7 +584,6 @@ func runSweep(ctx context.Context, seed *Seed, divisions, maxGens, workers int,
 			}
 		}()
 	}
-	// Feeder
 	go func() {
 		defer close(jobs)
 		for _, c := range pending {
@@ -679,7 +594,6 @@ func runSweep(ctx context.Context, seed *Seed, divisions, maxGens, workers int,
 			}
 		}
 	}()
-	// Closer
 	go func() {
 		for i := 0; i < workers; i++ {
 			<-workerDone
@@ -715,7 +629,6 @@ func runSweep(ctx context.Context, seed *Seed, divisions, maxGens, workers int,
 	w.Flush()
 
 	if ctx.Err() != nil {
-		// Cancelled: the cancel handler already emitted sweep_error.
 		return
 	}
 	elapsed := time.Since(start).Seconds()
@@ -726,7 +639,7 @@ func runSweep(ctx context.Context, seed *Seed, divisions, maxGens, workers int,
 }
 
 // ---------------------------------------------------------------------------
-// CLI entry point: `quantumgol sweep --seed ... [flags]`
+// CLI: `qgol sweep --seed ... [flags]`
 // ---------------------------------------------------------------------------
 
 func runSweepCLI(args []string) {
@@ -734,9 +647,9 @@ func runSweepCLI(args []string) {
 	seedPath := fs.String("seed", "", "path to seed JSON (required)")
 	outPath := fs.String("out", "", "output CSV path")
 	divisions := fs.Int("divisions", 10, "values per parameter axis")
-	maxGens := fs.Int("max-gens", 10000, "generation cap per config")
+	maxGens := fs.Int("max-gens", 1000, "generation cap per config")
 	workers := fs.Int("workers", defaultWorkers(), "parallel workers")
-	full := fs.Bool("full", false, "brute-force the full 5-parameter grid")
+	full := fs.Bool("full", false, "sweep all 4 Ising parameters")
 	resume := fs.Bool("resume", false, "skip configs already present in --out")
 	fs.Parse(args)
 
@@ -764,11 +677,9 @@ func runSweepCLI(args []string) {
 		os.Exit(1)
 	}
 
-	emit := cliEmitter()
-	runSweep(context.Background(), seed, *divisions, *maxGens, *workers, out, *full, *resume, emit, nil)
+	runSweep(context.Background(), seed, *divisions, *maxGens, *workers, out, *full, *resume, cliEmitter(), nil)
 }
 
-// cliEmitter renders sweep progress to stderr with a live progress bar.
 func cliEmitter() emitFunc {
 	isTTY := isTerminal(os.Stderr)
 	return func(typ string, payload map[string]any) {

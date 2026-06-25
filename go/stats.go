@@ -7,47 +7,33 @@ import (
 )
 
 const (
-	historyLen  = 512 // sparkline buffer size
-	hashBuffer  = 64  // past grid hashes kept for period detection
-	phaseWindow = 16  // window for growing/shrinking trend detection
+	historyLen = 512
+	hashBuffer = 64
+	magEpsilon = 0.001 // |ΔM| below this → magnetization is steady
 )
 
-// Snapshot is the per-step statistics payload sent to clients and used to build
+// Snapshot is the per-step statistics payload sent to clients and written to
 // sweep CSV rows. Spatial fields are pointers so they marshal to null in light
-// mode (batch sweeps) until Finalize fills them in.
+// mode until Finalize fills them in.
 type Snapshot struct {
 	Generation int `json:"generation"`
 
-	// Population
-	Population             int     `json:"population"`
-	Density                float64 `json:"density"`
-	ExpectedPopulation     float64 `json:"expected_population"`
-	Births                 int     `json:"births"`
-	Deaths                 int     `json:"deaths"`
-	Activity               int     `json:"activity"`
-	PeakPopulation         int     `json:"peak_population"`
-	PeakExpectedPopulation float64 `json:"peak_expected_population"`
+	// Spin population
+	Population     int     `json:"population"`
+	Density        float64 `json:"density"`
+	Births         int     `json:"births"`
+	Deaths         int     `json:"deaths"`
+	Activity       int     `json:"activity"`
+	PeakPopulation int     `json:"peak_population"`
 
-	// Quantum state
-	Superposed           int     `json:"superposed"`
-	MeanAmplitude        float64 `json:"mean_amplitude"`
-	AmplitudeEntropyBits float64 `json:"amplitude_entropy_bits"`
-	EntangledPairs       int     `json:"entangled_pairs"`
-	PeakSuperposed       int     `json:"peak_superposed"`
-
-	// Per-step quantum events
-	Collapses         int `json:"collapses"`
-	TunnelIn          int `json:"tunnel_in"`
-	TunnelOut         int `json:"tunnel_out"`
-	EntanglementFires int `json:"entanglement_fires"`
+	// Ising order parameters
+	Magnetization    float64 `json:"magnetization"`     // M = (Σ s_i)/N ∈ [-1,1]
+	AbsMagnetization float64 `json:"abs_magnetization"` // |M|
+	Energy           float64 `json:"energy"`            // E/N (per-site energy)
 
 	// Cumulative
-	TotalBirths            int `json:"total_births"`
-	TotalDeaths            int `json:"total_deaths"`
-	TotalCollapses         int `json:"total_collapses"`
-	TotalTunnelIn          int `json:"total_tunnel_in"`
-	TotalTunnelOut         int `json:"total_tunnel_out"`
-	TotalEntanglementFires int `json:"total_entanglement_fires"`
+	TotalBirths int `json:"total_births"`
+	TotalDeaths int `json:"total_deaths"`
 
 	// Spatial (null in light mode until Finalize)
 	Components       *int     `json:"components"`
@@ -64,12 +50,12 @@ type Snapshot struct {
 	History *History `json:"history,omitempty"`
 }
 
-// History holds the sparkline buffers (only materialized outside light mode).
+// History holds sparkline buffers (only materialized outside light mode).
 type History struct {
-	Population         []int     `json:"population"`
-	Activity           []int     `json:"activity"`
-	Superposed         []int     `json:"superposed"`
-	ExpectedPopulation []float64 `json:"expected_population"`
+	Population    []int     `json:"population"`
+	Activity      []int     `json:"activity"`
+	Magnetization []float64 `json:"magnetization"`
+	Energy        []float64 `json:"energy"`
 }
 
 type hashEntry struct {
@@ -77,32 +63,24 @@ type hashEntry struct {
 	h   uint64
 }
 
-// recordCounts carries the per-step event tallies produced by Engine.Step.
-type recordCounts struct {
-	births, deaths, collapses, tunnelIn, tunnelOut, entFires int
-}
-
-// Stats tracks population, quantum, spatial, and temporal/phase statistics. One
-// instance lives on each engine and is updated after every step.
+// Stats tracks per-step statistics; one instance lives on each Engine.
 type Stats struct {
 	Width, Height int
 	totalCells    int
 
 	popHist *ring[int]
 	actHist *ring[int]
-	supHist *ring[int]
-	expHist *ring[float64]
+	magHist *ring[float64]
+	engHist *ring[float64]
 
 	hashBuf        *ring[hashEntry]
 	detectedPeriod int
 
-	totalBirths, totalDeaths, totalCollapses     int
-	totalTunnelIn, totalTunnelOut, totalEntFires int
-	peakPopulation, peakSuperposed               int
-	peakExpectedPopulation                       float64
+	totalBirths, totalDeaths int
+	peakPopulation           int
 
-	steadyGenerations              int
-	lastPopulation, lastSuperposed int
+	steadyGenerations int
+	lastMag           float64
 
 	Snapshot *Snapshot
 }
@@ -114,39 +92,32 @@ func NewStats(width, height int) *Stats {
 		totalCells: width * height,
 		popHist:    newRing[int](historyLen),
 		actHist:    newRing[int](historyLen),
-		supHist:    newRing[int](historyLen),
-		expHist:    newRing[float64](historyLen),
+		magHist:    newRing[float64](historyLen),
+		engHist:    newRing[float64](historyLen),
 		hashBuf:    newRing[hashEntry](hashBuffer),
 	}
 }
 
 // ------------------------------------------------------------------ helpers
 
-func gridHash(grid []uint8) uint64 {
+func gridHash(grid []int8) uint64 {
 	h := fnv.New64a()
-	h.Write(grid)
+	b := make([]byte, len(grid))
+	for i, s := range grid {
+		b[i] = byte(s + 1) // -1 → 0, +1 → 2
+	}
+	h.Write(b)
 	return h.Sum64()
 }
 
-func amplitudeEntropy(q map[Pt]float64) float64 {
-	total := 0.0
-	for _, p := range q {
-		if p > 0.0 && p < 1.0 {
-			total += -(p*math.Log2(p) + (1.0-p)*math.Log2(1.0-p))
-		}
-	}
-	return total
-}
-
-// connectedComponents performs a toroidal Moore-neighbourhood flood fill.
-// Returns (component_count, largest_size).
-func (s *Stats) connectedComponents(grid []uint8) (int, int) {
+// connectedComponents counts clusters of +1 spins via toroidal Moore-neighbourhood flood fill.
+func (s *Stats) connectedComponents(grid []int8) (int, int) {
 	W, H := s.Width, s.Height
 	visited := make([]bool, W*H)
 	count, largest := 0, 0
 	stack := make([]int, 0, 64)
 	for start, v := range grid {
-		if v == 0 || visited[start] {
+		if v != 1 || visited[start] {
 			continue
 		}
 		count++
@@ -181,14 +152,14 @@ func (s *Stats) connectedComponents(grid []uint8) (int, int) {
 	return count, largest
 }
 
-// centerAndSpread computes the toroidal centre of mass (circular mean) and the
-// RMS distance from it.
-func (s *Stats) centerAndSpread(grid []uint8) (float64, float64, float64) {
+// centerAndSpread computes the toroidal centre of mass and RMS distance from it
+// for the +1 spin population.
+func (s *Stats) centerAndSpread(grid []int8) (float64, float64, float64) {
 	W, H := s.Width, s.Height
 	n := 0
 	var sinX, cosX, sinY, cosY float64
 	for i, v := range grid {
-		if v == 0 {
+		if v != 1 {
 			continue
 		}
 		x, y := i%W, i/W
@@ -214,10 +185,9 @@ func (s *Stats) centerAndSpread(grid []uint8) (float64, float64, float64) {
 	}
 	cx := cxAng * float64(W) / (2.0 * math.Pi)
 	cy := cyAng * float64(H) / (2.0 * math.Pi)
-
 	var sumSq float64
 	for i, v := range grid {
-		if v == 0 {
+		if v != 1 {
 			continue
 		}
 		x, y := i%W, i/W
@@ -230,71 +200,38 @@ func (s *Stats) centerAndSpread(grid []uint8) (float64, float64, float64) {
 	return cx, cy, math.Sqrt(sumSq / fn)
 }
 
-func (s *Stats) phase(population, activity, superposed, period int) string {
-	if population == 0 && superposed == 0 {
-		return "extinct"
-	}
+func (s *Stats) phase(absMag float64, activity, period int) string {
 	if period > 0 {
 		return fmt.Sprintf("oscillating (p=%d)", period)
 	}
-	if activity == 0 && superposed == 0 {
-		return "stable"
+	if activity == 0 {
+		return "frozen"
 	}
-	n := s.popHist.size
-	if n > phaseWindow {
-		n = phaseWindow
+	if absMag > 0.7 {
+		return "ferromagnetic"
 	}
-	if n >= 8 {
-		recent := s.popHist.lastN(n)
-		mid := n / 2
-		a := 0.0
-		for i := 0; i < mid; i++ {
-			a += float64(recent[i])
-		}
-		a /= math.Max(float64(mid), 1)
-		b := 0.0
-		for i := mid; i < n; i++ {
-			b += float64(recent[i])
-		}
-		b /= math.Max(float64(n-mid), 1)
-		if b > a*1.05+0.5 {
-			return "growing"
-		}
-		if b < a*0.95-0.5 {
-			return "shrinking"
-		}
+	if absMag < 0.2 {
+		return "paramagnetic"
 	}
-	return "active"
+	return "critical"
 }
 
 // ------------------------------------------------------------------- record
 
-func (s *Stats) Record(grid []uint8, qCells map[Pt]float64, entangled map[Pt]Entangle,
-	generation int, c recordCounts, light bool) *Snapshot {
-
+func (s *Stats) Record(grid []int8, generation int, c recordCounts, light bool) *Snapshot {
 	population := 0
 	for _, v := range grid {
-		population += int(v)
+		if v == 1 {
+			population++
+		}
 	}
-	superposed := len(qCells)
-	ampSum := 0.0
-	for _, p := range qCells {
-		ampSum += p
-	}
-	expectedPop := float64(population) + ampSum
 	density := 0.0
 	if s.totalCells > 0 {
 		density = float64(population) / float64(s.totalCells)
 	}
-	meanAmp := 0.0
-	if superposed > 0 {
-		meanAmp = ampSum / float64(superposed)
-	}
-	ampEntropy := amplitudeEntropy(qCells)
-	entangledPairs := len(entangled) / 2
 	activity := c.births + c.deaths
+	absMag := math.Abs(c.magnetization)
 
-	// Spatial — O(alive cells). Skipped in light mode; filled by Finalize.
 	var components, largest *int
 	var cx, cy, spread *float64
 	if !light {
@@ -305,112 +242,77 @@ func (s *Stats) Record(grid []uint8, qCells map[Pt]float64, entangled map[Pt]Ent
 		cx, cy, spread = &ccx, &ccy, &csp
 	}
 
-	// Period detection — valid only when no superposition is present. Walk
-	// newest->oldest so the smallest matching period is reported.
+	// Period detection via FNV hash of grid state.
 	period := 0
-	if superposed == 0 {
-		h := gridHash(grid)
-		for i := s.hashBuf.size - 1; i >= 0; i-- {
-			ent := s.hashBuf.at(i)
-			if ent.h == h {
-				period = generation - ent.gen
-				break
-			}
+	h := gridHash(grid)
+	for i := s.hashBuf.size - 1; i >= 0; i-- {
+		ent := s.hashBuf.at(i)
+		if ent.h == h {
+			period = generation - ent.gen
+			break
 		}
-		s.hashBuf.push(hashEntry{generation, h})
-	} else {
-		s.hashBuf.clear()
 	}
+	s.hashBuf.push(hashEntry{generation, h})
 	s.detectedPeriod = period
 
-	// Histories. Population is always tracked (needed for phase). The others
-	// feed only sparklines, so they are skipped in light mode.
 	s.popHist.push(population)
 	if !light {
 		s.actHist.push(activity)
-		s.supHist.push(superposed)
-		s.expHist.push(expectedPop)
+		s.magHist.push(c.magnetization)
+		s.engHist.push(c.energy)
 	}
 
-	// Cumulative
 	s.totalBirths += c.births
 	s.totalDeaths += c.deaths
-	s.totalCollapses += c.collapses
-	s.totalTunnelIn += c.tunnelIn
-	s.totalTunnelOut += c.tunnelOut
-	s.totalEntFires += c.entFires
 	if population > s.peakPopulation {
 		s.peakPopulation = population
 	}
-	if superposed > s.peakSuperposed {
-		s.peakSuperposed = superposed
-	}
-	if expectedPop > s.peakExpectedPopulation {
-		s.peakExpectedPopulation = expectedPop
-	}
 
-	// Steady-state run length
-	if population == s.lastPopulation && superposed == s.lastSuperposed &&
-		activity == 0 && c.collapses == 0 && c.tunnelIn == 0 && c.tunnelOut == 0 &&
-		c.entFires == 0 {
+	if math.Abs(c.magnetization-s.lastMag) < magEpsilon {
 		s.steadyGenerations++
 	} else {
 		s.steadyGenerations = 0
 	}
-	s.lastPopulation = population
-	s.lastSuperposed = superposed
+	s.lastMag = c.magnetization
 
-	phase := s.phase(population, activity, superposed, period)
+	phase := s.phase(absMag, activity, period)
 
 	snap := &Snapshot{
-		Generation:             generation,
-		Population:             population,
-		Density:                roundN(density, 4),
-		ExpectedPopulation:     roundN(expectedPop, 2),
-		Births:                 c.births,
-		Deaths:                 c.deaths,
-		Activity:               activity,
-		PeakPopulation:         s.peakPopulation,
-		PeakExpectedPopulation: roundN(s.peakExpectedPopulation, 2),
-		Superposed:             superposed,
-		MeanAmplitude:          roundN(meanAmp, 3),
-		AmplitudeEntropyBits:   roundN(ampEntropy, 3),
-		EntangledPairs:         entangledPairs,
-		PeakSuperposed:         s.peakSuperposed,
-		Collapses:              c.collapses,
-		TunnelIn:               c.tunnelIn,
-		TunnelOut:              c.tunnelOut,
-		EntanglementFires:      c.entFires,
-		TotalBirths:            s.totalBirths,
-		TotalDeaths:            s.totalDeaths,
-		TotalCollapses:         s.totalCollapses,
-		TotalTunnelIn:          s.totalTunnelIn,
-		TotalTunnelOut:         s.totalTunnelOut,
-		TotalEntanglementFires: s.totalEntFires,
-		Components:             components,
-		LargestComponent:       largest,
-		CenterX:                cx,
-		CenterY:                cy,
-		Spread:                 spread,
-		Phase:                  phase,
-		Period:                 period,
-		SteadyGenerations:      s.steadyGenerations,
+		Generation:        generation,
+		Population:        population,
+		Density:           roundN(density, 4),
+		Births:            c.births,
+		Deaths:            c.deaths,
+		Activity:          activity,
+		PeakPopulation:    s.peakPopulation,
+		Magnetization:     roundN(c.magnetization, 4),
+		AbsMagnetization:  roundN(absMag, 4),
+		Energy:            roundN(c.energy, 4),
+		TotalBirths:       s.totalBirths,
+		TotalDeaths:       s.totalDeaths,
+		Components:        components,
+		LargestComponent:  largest,
+		CenterX:           cx,
+		CenterY:           cy,
+		Spread:            spread,
+		Phase:             phase,
+		Period:            period,
+		SteadyGenerations: s.steadyGenerations,
 	}
 	if !light {
 		snap.History = &History{
-			Population:         s.popHist.slice(),
-			Activity:           s.actHist.slice(),
-			Superposed:         s.supHist.slice(),
-			ExpectedPopulation: roundSlice(s.expHist.slice(), 2),
+			Population:    s.popHist.slice(),
+			Activity:      s.actHist.slice(),
+			Magnetization: roundSlice(s.magHist.slice(), 4),
+			Energy:        roundSlice(s.engHist.slice(), 4),
 		}
 	}
 	s.Snapshot = snap
 	return snap
 }
 
-// Finalize fills in the spatial stats that light mode skipped. Call once at the
-// end of a batch run; everything else in the snapshot is already correct.
-func (s *Stats) Finalize(grid []uint8) *Snapshot {
+// Finalize fills in spatial stats skipped in light mode. Call once at sweep end.
+func (s *Stats) Finalize(grid []int8) *Snapshot {
 	if s.Snapshot == nil {
 		return s.Snapshot
 	}
@@ -428,15 +330,13 @@ func (s *Stats) Finalize(grid []uint8) *Snapshot {
 func (s *Stats) Reset() {
 	s.popHist.clear()
 	s.actHist.clear()
-	s.supHist.clear()
-	s.expHist.clear()
+	s.magHist.clear()
+	s.engHist.clear()
 	s.hashBuf.clear()
 	s.detectedPeriod = 0
-	s.totalBirths, s.totalDeaths, s.totalCollapses = 0, 0, 0
-	s.totalTunnelIn, s.totalTunnelOut, s.totalEntFires = 0, 0, 0
-	s.peakPopulation, s.peakSuperposed = 0, 0
-	s.peakExpectedPopulation = 0.0
+	s.totalBirths, s.totalDeaths = 0, 0
+	s.peakPopulation = 0
 	s.steadyGenerations = 0
-	s.lastPopulation, s.lastSuperposed = 0, 0
+	s.lastMag = 0.0
 	s.Snapshot = nil
 }

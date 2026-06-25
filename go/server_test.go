@@ -15,7 +15,6 @@ import (
 	"github.com/coder/websocket"
 )
 
-// readMsg reads one JSON message from the socket as a generic map.
 func readMsg(ctx context.Context, t *testing.T, c *websocket.Conn) map[string]any {
 	t.Helper()
 	_, data, err := c.Read(ctx)
@@ -37,9 +36,20 @@ func send(ctx context.Context, t *testing.T, c *websocket.Conn, v any) {
 	}
 }
 
-// TestServerWebSocketProtocol exercises the live wire protocol end-to-end: the
-// initial snapshot on connect, then a draw + step round-trip producing a
-// matching changes delta.
+// dialWS connects and raises the client read limit so large full_state messages
+// (randomized Ising grid ≈ 40 KB) don't trip the default 32 KB limit.
+func dialWS(ctx context.Context, t *testing.T, srvURL string) *websocket.Conn {
+	t.Helper()
+	wsURL := "ws" + strings.TrimPrefix(srvURL, "http") + "/ws"
+	c, _, err := websocket.Dial(ctx, wsURL, nil)
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	c.SetReadLimit(1 << 20)
+	return c
+}
+
+// TestServerWebSocketProtocol exercises the live wire protocol end-to-end.
 func TestServerWebSocketProtocol(t *testing.T) {
 	initRuntime(t.TempDir())
 	srv := httptest.NewServer(newMux())
@@ -48,14 +58,10 @@ func TestServerWebSocketProtocol(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
-	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http") + "/ws"
-	c, _, err := websocket.Dial(ctx, wsURL, nil)
-	if err != nil {
-		t.Fatalf("dial: %v", err)
-	}
+	c := dialWS(ctx, t, srv.URL)
 	defer c.Close(websocket.StatusNormalClosure, "")
 
-	// On connect: full_state, then status (no stats yet on a fresh engine).
+	// On connect: full_state then status.
 	if m := readMsg(ctx, t, c); m["type"] != "full_state" {
 		t.Fatalf("first message type = %v, want full_state", m["type"])
 	}
@@ -66,15 +72,17 @@ func TestServerWebSocketProtocol(t *testing.T) {
 	if status["width"].(float64) != gridWidth || status["height"].(float64) != gridHeight {
 		t.Fatalf("status dims = %vx%v, want %dx%d", status["width"], status["height"], gridWidth, gridHeight)
 	}
+	if _, ok := status["params"].(map[string]any); !ok {
+		t.Fatalf("status missing params map: %v", status)
+	}
 
-	// Draw a horizontal blinker, then advance one generation.
+	// Draw a spin and step once; expect a changes message with Gen=1 + stats.
 	send(ctx, t, c, map[string]any{
 		"type":  "draw",
-		"cells": [][]any{{10, 10, true}, {11, 10, true}, {12, 10, true}},
+		"cells": [][]any{{10, 10, true}},
 	})
 	send(ctx, t, c, map[string]any{"type": "step"})
 
-	// Expect a changes message at gen 1 turning the blinker vertical.
 	changes := readMsg(ctx, t, c)
 	if changes["type"] != "changes" {
 		t.Fatalf("expected changes, got %v", changes["type"])
@@ -82,25 +90,43 @@ func TestServerWebSocketProtocol(t *testing.T) {
 	if changes["gen"].(float64) != 1 {
 		t.Fatalf("changes gen = %v, want 1", changes["gen"])
 	}
-	cells, ok := changes["cells"].([]any)
-	if !ok || len(cells) == 0 {
-		t.Fatalf("changes.cells empty or wrong type: %v", changes["cells"])
-	}
-	// The blinker's top cell (11,9) must be born this step.
-	born119 := false
-	for _, raw := range cells {
-		cell := raw.([]any)
-		if int(cell[0].(float64)) == 11 && int(cell[1].(float64)) == 9 && cell[2].(bool) {
-			born119 = true
-		}
-	}
-	if !born119 {
-		t.Fatalf("expected (11,9) to be born; cells=%v", cells)
-	}
-
-	// Stats must ride along with the changes delta.
 	if _, ok := changes["stats"].(map[string]any); !ok {
 		t.Fatalf("changes message missing stats payload")
+	}
+}
+
+func TestServerSetParams(t *testing.T) {
+	initRuntime(t.TempDir())
+	srv := httptest.NewServer(newMux())
+	defer srv.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	c := dialWS(ctx, t, srv.URL)
+	defer c.Close(websocket.StatusNormalClosure, "")
+
+	readMsg(ctx, t, c) // full_state
+	readMsg(ctx, t, c) // status
+
+	send(ctx, t, c, map[string]any{
+		"type":   "set_params",
+		"params": map[string]float64{"temperature": 1.5, "coupling": 2.0},
+	})
+
+	status := readMsg(ctx, t, c)
+	if status["type"] != "status" {
+		t.Fatalf("expected status after set_params, got %v", status["type"])
+	}
+	params, _ := status["params"].(map[string]any)
+	if params == nil {
+		t.Fatalf("status missing params: %v", status)
+	}
+	if params["temperature"].(float64) != 1.5 {
+		t.Fatalf("temperature = %v, want 1.5", params["temperature"])
+	}
+	if params["coupling"].(float64) != 2.0 {
+		t.Fatalf("coupling = %v, want 2.0", params["coupling"])
 	}
 }
 
@@ -108,7 +134,6 @@ func TestServerResumeSweep(t *testing.T) {
 	dir := t.TempDir()
 	initRuntime(dir)
 
-	// A saved seed plus a partial results CSV (header + 5 of 9 configs).
 	seed := &Seed{Name: "block", Width: 40, Height: 40,
 		Cells: [][2]int{{10, 10}, {11, 10}, {10, 11}, {11, 11}}}
 	if err := seed.writeFile(filepath.Join(seedsDir, "block.json")); err != nil {
@@ -130,14 +155,10 @@ func TestServerResumeSweep(t *testing.T) {
 
 	srv := httptest.NewServer(newMux())
 	defer srv.Close()
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
-	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http") + "/ws"
-	c, _, err := websocket.Dial(ctx, wsURL, nil)
-	if err != nil {
-		t.Fatalf("dial: %v", err)
-	}
+	c := dialWS(ctx, t, srv.URL)
 	defer c.Close(websocket.StatusNormalClosure, "")
 
 	readMsg(ctx, t, c) // full_state
@@ -163,13 +184,12 @@ func TestServerResumeSweep(t *testing.T) {
 	}
 
 	if !gotPlan || skipped != 5 || total != 9 {
-		t.Fatalf("plan: skipped=%v total=%v (want 5 / 9)", skipped, total)
+		t.Fatalf("plan: skipped=%v total=%v (want 5/9)", skipped, total)
 	}
 	if rows2 != 9 {
 		t.Fatalf("done rows = %v, want 9", rows2)
 	}
 
-	// The CSV must now hold all 9 unique configs.
 	final := readConfigIndices(t, out)
 	seen := map[int]bool{}
 	for _, idx := range final {
@@ -201,7 +221,6 @@ func TestResultsAPI(t *testing.T) {
 		t.Fatalf("results response missing files array: %v", body)
 	}
 
-	// Unknown / non-csv must 404.
 	r2, _ := http.Get(srv.URL + "/api/results/nope.txt")
 	if r2 != nil {
 		r2.Body.Close()

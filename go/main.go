@@ -32,7 +32,7 @@ var (
 	engine   *Engine
 	hub      *Hub
 	sweepMgr = &SweepManager{}
-	ops      chan func() // engine actions, executed serially on the engine goroutine
+	ops      chan func()
 
 	staticDir  string
 	seedsDir   string
@@ -63,8 +63,6 @@ func (h *Hub) add(c *Client) {
 	h.mu.Unlock()
 }
 
-// dropLocked removes a client and tears down its channel. Caller must hold h.mu
-// and must have already confirmed the client is present.
 func (h *Hub) dropLocked(c *Client) {
 	delete(h.clients, c)
 	c.cancel()
@@ -79,9 +77,6 @@ func (h *Hub) remove(c *Client) {
 	h.mu.Unlock()
 }
 
-// sendTo queues data for a single client, dropping the client if its buffer is
-// full (it will reconnect and resync). All sends go through h.mu so they never
-// race the close in dropLocked.
 func (h *Hub) sendTo(c *Client, data []byte) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -129,7 +124,7 @@ func (c *Client) readLoop() {
 }
 
 // ---------------------------------------------------------------------------
-// Sweep manager (tracks the single in-flight sweep)
+// Sweep manager
 // ---------------------------------------------------------------------------
 
 type SweepManager struct {
@@ -176,15 +171,14 @@ func (s *SweepManager) isRunning() bool {
 }
 
 // ---------------------------------------------------------------------------
-// Outgoing message helpers (all read engine state on the engine goroutine)
+// Outgoing message helpers
 // ---------------------------------------------------------------------------
 
 type changesMsg struct {
-	Type     string    `json:"type"`
-	Cells    [][3]any  `json:"cells"`
-	QChanges [][3]any  `json:"q_changes"`
-	Gen      int       `json:"gen"`
-	Stats    *Snapshot `json:"stats"`
+	Type  string    `json:"type"`
+	Cells [][3]any  `json:"cells"`
+	Gen   int       `json:"gen"`
+	Stats *Snapshot `json:"stats"`
 }
 
 func statusMsg() map[string]any {
@@ -195,12 +189,11 @@ func statusMsg() map[string]any {
 		"gen":     engine.Generation,
 		"width":   engine.Width,
 		"height":  engine.Height,
-		"quantum": map[string]any{
-			"quantum_strength":      engine.QuantumStrength,
-			"collapse_prob":         engine.CollapseProb,
-			"tunneling_prob":        engine.TunnelingProb,
-			"tunneling_decay":       engine.TunnelingDecay,
-			"entanglement_strength": engine.EntanglementStrength,
+		"params": map[string]any{
+			"coupling":         engine.Coupling,
+			"temperature":      engine.Temperature,
+			"transverse_field": engine.TransverseField,
+			"external_field":   engine.ExternalField,
 		},
 	}
 }
@@ -223,13 +216,11 @@ func fullStateMsg() map[string]any {
 func doStep() {
 	res := engine.Step()
 	hub.broadcast(changesMsg{
-		Type: "changes", Cells: res.Changes, QChanges: res.QChanges,
+		Type: "changes", Cells: res.Changes,
 		Gen: engine.Generation, Stats: res.Stats,
 	})
 }
 
-// engineLoop owns the engine: it steps on a timer when running and applies
-// queued ops serially, so engine state is never touched concurrently.
 func engineLoop() {
 	prevRunning := false
 	next := time.Now()
@@ -270,8 +261,7 @@ func engineLoop() {
 }
 
 // ---------------------------------------------------------------------------
-// Incoming message dispatch (runs on the per-client reader goroutine; only
-// enqueues ops — never touches the engine directly)
+// Incoming message dispatch
 // ---------------------------------------------------------------------------
 
 type inMsg struct {
@@ -282,11 +272,6 @@ type inMsg struct {
 	Name      string             `json:"name"`
 	X         int                `json:"x"`
 	Y         int                `json:"y"`
-	X1        int                `json:"x1"`
-	Y1        int                `json:"y1"`
-	X2        int                `json:"x2"`
-	Y2        int                `json:"y2"`
-	Mode      string             `json:"mode"`
 	Divisions int                `json:"divisions"`
 	MaxGens   int                `json:"max_gens"`
 }
@@ -307,26 +292,7 @@ func dispatch(raw []byte) {
 			}
 		}
 
-	case "set_superposition":
-		cells := m.Cells
-		ops <- func() {
-			for _, c := range cells {
-				engine.SetSuperposition(toInt(c[0]), toInt(c[1]), toFloat(c[2]))
-			}
-		}
-
-	case "entangle":
-		x1, y1, x2, y2, mode := m.X1, m.Y1, m.X2, m.Y2, m.Mode
-		if mode == "" {
-			mode = "correlated"
-		}
-		ops <- func() { engine.AddEntanglement(x1, y1, x2, y2, mode) }
-
-	case "disentangle":
-		x, y := m.X, m.Y
-		ops <- func() { engine.RemoveEntanglement(x, y) }
-
-	case "set_quantum_params":
+	case "set_params":
 		params := m.Params
 		ops <- func() {
 			applyParams(params)
@@ -354,7 +320,7 @@ func dispatch(raw []byte) {
 			engine.Running = false
 			res := engine.Step()
 			hub.broadcast(changesMsg{
-				Type: "changes", Cells: res.Changes, QChanges: res.QChanges,
+				Type: "changes", Cells: res.Changes,
 				Gen: engine.Generation, Stats: res.Stats,
 			})
 			engine.Running = wasRunning
@@ -373,6 +339,16 @@ func dispatch(raw []byte) {
 			hub.broadcast(statusMsg())
 		}
 
+	case "randomize":
+		ops <- func() {
+			engine.Running = false
+			engine.Generation = 0
+			engine.Stats.Reset()
+			engine.randomize()
+			hub.broadcast(fullStateMsg())
+			hub.broadcast(statusMsg())
+		}
+
 	case "save_seed":
 		name := sanitize(strings.TrimSpace(m.Name))
 		ops <- func() {
@@ -382,8 +358,7 @@ func dispatch(raw []byte) {
 			seed := snapshotSeed(name)
 			hub.broadcast(map[string]any{
 				"type": "seed_saved", "name": name,
-				"cells": len(seed.Cells), "superposed": len(seed.Superposed),
-				"entangled": len(seed.Entangled),
+				"cells": len(seed.Cells),
 			})
 		}
 
@@ -394,7 +369,7 @@ func dispatch(raw []byte) {
 		}
 		maxGens := m.MaxGens
 		if maxGens == 0 {
-			maxGens = 10000
+			maxGens = 1000
 		}
 		ops <- func() { startSweep(divisions, maxGens) }
 
@@ -417,25 +392,20 @@ func dispatch(raw []byte) {
 }
 
 func applyParams(params map[string]float64) {
-	if v, ok := params["quantum_strength"]; ok {
-		engine.QuantumStrength = v
+	if v, ok := params["coupling"]; ok {
+		engine.Coupling = v
 	}
-	if v, ok := params["collapse_prob"]; ok {
-		engine.CollapseProb = v
+	if v, ok := params["temperature"]; ok {
+		engine.Temperature = v
 	}
-	if v, ok := params["tunneling_prob"]; ok {
-		engine.TunnelingProb = v
+	if v, ok := params["transverse_field"]; ok {
+		engine.TransverseField = v
 	}
-	if v, ok := params["tunneling_decay"]; ok {
-		engine.TunnelingDecay = v
-	}
-	if v, ok := params["entanglement_strength"]; ok {
-		engine.EntanglementStrength = v
+	if v, ok := params["external_field"]; ok {
+		engine.ExternalField = v
 	}
 }
 
-// snapshotSeed captures the current board to seeds/<name>.json. Runs on the
-// engine goroutine.
 func snapshotSeed(name string) *Seed {
 	W := engine.Width
 	seed := &Seed{Name: name, Width: engine.Width, Height: engine.Height}
@@ -444,23 +414,12 @@ func snapshotSeed(name string) *Seed {
 			seed.Cells = append(seed.Cells, [2]int{i % W, i / W})
 		}
 	}
-	for pt, amp := range engine.QCells {
-		seed.Superposed = append(seed.Superposed, SeedSuper{pt.X, pt.Y, amp})
-	}
-	for pt, ent := range engine.Entangled {
-		p := ent.Partner
-		if pt.X < p.X || (pt.X == p.X && pt.Y < p.Y) {
-			seed.Entangled = append(seed.Entangled, SeedEnt{pt.X, pt.Y, p.X, p.Y, ent.Mode})
-		}
-	}
 	if err := seed.writeFile(filepath.Join(seedsDir, name+".json")); err != nil {
 		log.Printf("write seed: %v", err)
 	}
 	return seed
 }
 
-// startSweep snapshots the board and launches the sweep goroutine. Runs on the
-// engine goroutine.
 func startSweep(divisions, maxGens int) {
 	if sweepMgr.isRunning() {
 		hub.broadcast(map[string]any{"type": "sweep_error", "message": "a sweep is already running"})
@@ -470,7 +429,7 @@ func startSweep(divisions, maxGens int) {
 	seedName := "sweep_" + ts
 	seed := snapshotSeed(seedName)
 
-	engine.Running = false // free the CPU for the workers
+	engine.Running = false
 	hub.broadcast(statusMsg())
 
 	outPath := filepath.Join(resultsDir, seedName+".csv")
@@ -487,8 +446,6 @@ func startSweep(divisions, maxGens int) {
 	go runSweep(ctx, seed, divisions, maxGens, defaultWorkers(), outPath, false, false, sweepEmitter(), sweepMgr)
 }
 
-// sweepEmitter broadcasts each sweep event to all clients as a sweep_<type>
-// message (matching the original Python server's rebroadcast).
 func sweepEmitter() emitFunc {
 	return func(typ string, payload map[string]any) {
 		payload["type"] = "sweep_" + typ
@@ -496,9 +453,6 @@ func sweepEmitter() emitFunc {
 	}
 }
 
-// resolveResume figures out how to continue an existing sweep CSV: it prefers
-// the .meta.json sidecar (exact), falling back to inferring the parameters from
-// the CSV's own rows for files written before resume support existed.
 func resolveResume(csvPath string) (seed *Seed, divisions, maxGens int, full bool, err error) {
 	var seedName string
 	if meta, ok := readMeta(csvPath); ok {
@@ -531,8 +485,6 @@ func resolveResume(csvPath string) (seed *Seed, divisions, maxGens int, full boo
 	return seed, divisions, maxGens, full, nil
 }
 
-// startResume continues the chosen results CSV, running only the configs not
-// already present. Runs on the engine goroutine.
 func startResume(csvName string) {
 	if sweepMgr.isRunning() {
 		hub.broadcast(map[string]any{"type": "sweep_error", "message": "a sweep is already running"})
@@ -569,8 +521,6 @@ func startResume(csvName string) {
 	go runSweep(ctx, seed, divisions, maxGens, defaultWorkers(), csvPath, full, true, sweepEmitter(), sweepMgr)
 }
 
-// loadSeed clears the engine, applies a saved seed plus params, and broadcasts
-// the new state. Runs on the engine goroutine.
 func loadSeed(safe string, params map[string]float64) {
 	seedPath := filepath.Join(seedsDir, safe+".json")
 	log.Printf("[load_seed] name=%q exists=%v", safe, fileExists(seedPath))
@@ -589,7 +539,11 @@ func loadSeed(safe string, params map[string]float64) {
 	}
 	engine.Running = false
 	engine.Clear()
-	applySeed(engine, seed)
+	if len(seed.Cells) > 0 {
+		applySeed(engine, seed)
+	} else {
+		engine.randomize()
+	}
 	applyParams(params)
 	hub.broadcast(fullStateMsg())
 	hub.broadcast(statusMsg())
@@ -604,12 +558,11 @@ func wsHandler(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		return
 	}
-	conn.SetReadLimit(1 << 20) // 1 MiB; default 32 KiB is tight for batched draws
+	conn.SetReadLimit(1 << 20)
 	ctx, cancel := context.WithCancel(context.Background())
 	c := &Client{conn: conn, send: make(chan []byte, 64), ctx: ctx, cancel: cancel}
 	hub.add(c)
 
-	// Send the initial snapshot, reading engine state on the engine goroutine.
 	ready := make(chan struct{})
 	ops <- func() {
 		hub.sendTo(c, jsonMust(fullStateMsg()))
@@ -671,7 +624,6 @@ func getResult(w http.ResponseWriter, r *http.Request) {
 // main
 // ---------------------------------------------------------------------------
 
-// initRuntime wires up the directories, engine, hub, and engine goroutine.
 func initRuntime(baseDir string) {
 	staticDir = filepath.Join(baseDir, "static")
 	seedsDir = filepath.Join(baseDir, "seeds")
@@ -685,7 +637,6 @@ func initRuntime(baseDir string) {
 	go engineLoop()
 }
 
-// newMux builds the HTTP routing table.
 func newMux() *http.ServeMux {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/ws", wsHandler)
@@ -718,7 +669,7 @@ func main() {
 	initRuntime(baseDir)
 
 	addr := fmt.Sprintf("0.0.0.0:%d", port)
-	log.Printf("Quantum Game of Life (Go) listening on http://localhost:%d", port)
+	log.Printf("Ising Model (Go) listening on http://localhost:%d", port)
 	if err := http.ListenAndServe(addr, newMux()); err != nil {
 		log.Fatal(err)
 	}

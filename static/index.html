@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Quantum Game of Life</title>
+  <title>2D Ising Model</title>
   <style>
     *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
 
@@ -27,7 +27,6 @@
       text-transform: uppercase;
     }
 
-    /* ---- shared control row layout ---- */
     .ctrl-row {
       display: flex;
       align-items: center;
@@ -44,7 +43,6 @@
 
     label { font-size: 0.8rem; color: #9ca3af; }
 
-    /* ---- buttons ---- */
     button {
       background: #1f2937;
       color: #e5e7eb;
@@ -61,20 +59,8 @@
 
     button#btn-play { border-color: #34d399; color: #34d399; }
     button#btn-play.paused { border-color: #f87171; color: #f87171; }
+    button#btn-randomize { border-color: #a5b4fc; color: #a5b4fc; }
 
-    /* tool buttons */
-    .tool-btn { color: #9ca3af; }
-    .tool-btn.active {
-      background: #1e1b4b;
-      color: #a5b4fc;
-      border-color: #6366f1;
-    }
-
-    /* entangle mode button */
-    button[data-mode="correlated"]     { border-color: #00e5ff; color: #00e5ff; }
-    button[data-mode="anti-correlated"]{ border-color: #ff7043; color: #ff7043; }
-
-    /* ---- inputs ---- */
     input[type="number"] {
       background: #1f2937;
       color: #e5e7eb;
@@ -122,7 +108,6 @@
       text-align: right;
     }
 
-    /* ---- status widgets ---- */
     #gen-display {
       font-size: 0.8rem;
       color: #6b7280;
@@ -142,20 +127,14 @@
     #ws-status.connected { color: #34d399; }
     #ws-status.error { color: #f87171; }
 
-    .pending-label {
-      font-size: 0.78rem;
-      color: #fbbf24;
-    }
-
-    /* ---- quantum params panel ---- */
-    #quantum-panel {
+    #ising-panel {
       border: 1px solid #374151;
       border-radius: 6px;
       padding: 6px 14px 10px;
       max-width: 520px;
       width: 100%;
     }
-    #quantum-panel summary {
+    #ising-panel summary {
       cursor: pointer;
       font-size: 0.78rem;
       color: #818cf8;
@@ -164,7 +143,7 @@
       text-transform: uppercase;
       padding: 4px 0;
     }
-    #quantum-panel summary:hover { color: #a5b4fc; }
+    #ising-panel summary:hover { color: #a5b4fc; }
 
     .param-list { margin-top: 8px; display: flex; flex-direction: column; gap: 6px; }
 
@@ -178,7 +157,6 @@
       font-size: 0.78rem;
     }
 
-    /* ---- canvas ---- */
     canvas {
       border: 1px solid #374151;
       border-radius: 4px;
@@ -186,7 +164,6 @@
       display: block;
     }
 
-    /* ---- experiment panel ---- */
     #experiment-panel {
       border: 1px solid #374151;
       border-radius: 6px;
@@ -209,27 +186,17 @@
     .exp-controls { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
     .exp-controls .control-group input[type="number"] { width: 70px; }
 
-    button#btn-run-sweep {
-      border-color: #fbbf24;
-      color: #fbbf24;
-    }
+    button#btn-run-sweep { border-color: #fbbf24; color: #fbbf24; }
     button#btn-run-sweep:hover { background: #422006; }
     button#btn-run-sweep:disabled { opacity: 0.5; cursor: not-allowed; }
-
     button#btn-cancel-sweep { border-color: #f87171; color: #f87171; }
 
     .exp-hint { font-size: 0.72rem; color: #6b7280; line-height: 1.4; }
 
     #sweep-progress-wrap { display: flex; flex-direction: column; gap: 4px; }
-    #sweep-bar-track {
-      height: 8px;
-      background: #1f2937;
-      border-radius: 4px;
-      overflow: hidden;
-    }
+    #sweep-bar-track { height: 8px; background: #1f2937; border-radius: 4px; overflow: hidden; }
     #sweep-bar-fill {
-      height: 100%;
-      width: 0%;
+      height: 100%; width: 0%;
       background: linear-gradient(90deg, #f59e0b, #fbbf24);
       transition: width 0.2s;
     }
@@ -238,7 +205,6 @@
     #sweep-status.done  { color: #34d399; }
     #sweep-notes { font-size: 0.7rem; color: #6b7280; }
 
-    /* ---- stats panel ---- */
     #stats-panel {
       border: 1px solid #374151;
       border-radius: 6px;
@@ -296,12 +262,11 @@
       background: #1f2937;
       color: #9ca3af;
     }
-    .phase-pill.extinct     { background: #3f1d1d; color: #fca5a5; }
-    .phase-pill.stable      { background: #1d3a2e; color: #6ee7b7; }
-    .phase-pill.growing     { background: #1d2d52; color: #93c5fd; }
-    .phase-pill.shrinking   { background: #3a1d2e; color: #f9a8d4; }
-    .phase-pill.oscillating { background: #3a2d1d; color: #fcd34d; }
-    .phase-pill.active      { background: #2d1d3a; color: #c4b5fd; }
+    .phase-pill.ferromagnetic { background: #1d3a2e; color: #6ee7b7; }
+    .phase-pill.paramagnetic  { background: #1d2d52; color: #93c5fd; }
+    .phase-pill.critical      { background: #3a1d2e; color: #f9a8d4; }
+    .phase-pill.frozen        { background: #2d1d3a; color: #c4b5fd; }
+    .phase-pill.oscillating   { background: #3a2d1d; color: #fcd34d; }
 
     .sparkline-grid {
       margin-top: 10px;
@@ -323,10 +288,7 @@
       display: flex;
       justify-content: space-between;
     }
-    .sparkline-box .label .cur {
-      color: #e5e7eb;
-      font-variant-numeric: tabular-nums;
-    }
+    .sparkline-box .label .cur { color: #e5e7eb; font-variant-numeric: tabular-nums; }
     .sparkline-box canvas {
       display: block;
       width: 100%;
@@ -337,7 +299,6 @@
       margin-top: 2px;
     }
 
-    /* ---- results viewer ---- */
     #results-panel {
       border: 1px solid #374151;
       border-radius: 6px;
@@ -397,10 +358,7 @@
     #rv-tooltip .tt-metric { color: #67e8f9; font-weight: 600; }
 
     #rv-legend { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; font-size: 0.72rem; color: #9ca3af; }
-    .rv-legend-grad {
-      width: 160px; height: 10px; border-radius: 2px;
-      border: 1px solid #334155;
-    }
+    .rv-legend-grad { width: 160px; height: 10px; border-radius: 2px; border: 1px solid #334155; }
     .rv-legend-cats { display: flex; gap: 10px; flex-wrap: wrap; }
     .rv-cat { display: flex; align-items: center; gap: 4px; }
     .rv-cat .sw { width: 11px; height: 11px; border-radius: 2px; display: inline-block; }
@@ -409,7 +367,7 @@
   </style>
 </head>
 <body>
-  <h1>Quantum Game of Life</h1>
+  <h1>2D Ising Model</h1>
 
   <!-- Main controls -->
   <div class="ctrl-row" id="controls">
@@ -417,6 +375,7 @@
     <button id="btn-play">Play</button>
     <button id="btn-step">Step</button>
     <button id="btn-clear">Clear</button>
+    <button id="btn-randomize">Randomize</button>
     <div class="control-group">
       <label for="speed-input">steps/sec</label>
       <input type="number" id="speed-input" min="0.1" step="1" value="10" />
@@ -424,62 +383,33 @@
     <span id="gen-display">gen 0</span>
   </div>
 
-  <!-- Tool selector row -->
-  <div class="ctrl-row" id="tool-row">
-    <div class="control-group">
-      <label>Tool</label>
-      <button id="btn-tool-draw"      class="tool-btn active">Draw</button>
-      <button id="btn-tool-superpose" class="tool-btn">Superpose</button>
-      <button id="btn-tool-entangle"  class="tool-btn">Entangle</button>
-    </div>
-
-    <!-- Superpose-specific controls -->
-    <div id="superpose-controls" class="control-group hidden">
-      <label for="amplitude-input">amplitude</label>
-      <input type="range" id="amplitude-input" min="0.01" max="0.99" step="0.01" value="0.5" />
-      <span class="param-val" id="amplitude-display">0.50</span>
-    </div>
-
-    <!-- Entangle-specific controls -->
-    <div id="entangle-controls" class="control-group hidden">
-      <button id="btn-entangle-mode" data-mode="correlated">Correlated</button>
-      <span class="pending-label" id="entangle-status">click first cell</span>
-    </div>
-  </div>
-
-  <!-- Quantum parameter sliders (collapsible) -->
-  <details id="quantum-panel">
-    <summary>Quantum Parameters</summary>
+  <!-- Ising parameter sliders -->
+  <details id="ising-panel" open>
+    <summary>Ising Parameters</summary>
     <div class="param-list">
 
       <div class="param-row">
-        <label for="p-quantum-strength">Quantum Strength</label>
-        <input type="range" id="p-quantum-strength" min="0" max="1" step="0.01" value="1" />
-        <span class="param-val" id="v-quantum-strength">1.00</span>
+        <label for="p-temperature">Temperature (T)</label>
+        <input type="range" id="p-temperature" min="0.1" max="5.0" step="0.05" value="2.5" />
+        <span class="param-val" id="v-temperature">2.50</span>
       </div>
 
       <div class="param-row">
-        <label for="p-collapse-prob">Collapse Prob</label>
-        <input type="range" id="p-collapse-prob" min="0" max="1" step="0.01" value="0.05" />
-        <span class="param-val" id="v-collapse-prob">0.05</span>
+        <label for="p-coupling">Coupling (J)</label>
+        <input type="range" id="p-coupling" min="0.1" max="3.0" step="0.05" value="1.0" />
+        <span class="param-val" id="v-coupling">1.00</span>
       </div>
 
       <div class="param-row">
-        <label for="p-tunneling-prob">Tunneling Prob</label>
-        <input type="range" id="p-tunneling-prob" min="0" max="0.3" step="0.001" value="0" />
-        <span class="param-val" id="v-tunneling-prob">0.000</span>
+        <label for="p-transverse-field">Transverse Field (Γ)</label>
+        <input type="range" id="p-transverse-field" min="0" max="3.0" step="0.05" value="0.0" />
+        <span class="param-val" id="v-transverse-field">0.00</span>
       </div>
 
       <div class="param-row">
-        <label for="p-tunneling-decay">Tunneling Decay</label>
-        <input type="range" id="p-tunneling-decay" min="0.2" max="5" step="0.1" value="1.5" />
-        <span class="param-val" id="v-tunneling-decay">1.5</span>
-      </div>
-
-      <div class="param-row">
-        <label for="p-entangle-strength">Entangle Strength</label>
-        <input type="range" id="p-entangle-strength" min="0" max="1" step="0.01" value="1" />
-        <span class="param-val" id="v-entangle-strength">1.00</span>
+        <label for="p-external-field">External Field (B)</label>
+        <input type="range" id="p-external-field" min="-1.0" max="1.0" step="0.02" value="0.0" />
+        <span class="param-val" id="v-external-field">0.00</span>
       </div>
 
     </div>
@@ -492,10 +422,10 @@
     <summary>Experiment · Parameter Sweep</summary>
     <div class="exp-body">
       <p class="exp-hint">
-        Draw a shape (classical, superposed, and/or entangled cells), then sweep the
-        quantum parameters across a grid of values. Only the parameters that affect your
-        seed are varied. Each configuration runs up to the generation cap; final statistics
-        for every run are streamed to a CSV in <code>results/</code>.
+        Draw an initial spin configuration, then sweep Temperature and Transverse Field
+        across a grid of values. Each configuration runs up to the generation cap; equilibrium
+        statistics are streamed to a CSV in <code>results/</code>. The (T, Γ) plane maps
+        directly to the known TFIM phase diagram (T<sub>c</sub> ≈ 2.27 J, Γ<sub>c</sub> ≈ 3.04 J).
       </p>
       <div class="exp-controls">
         <div class="control-group">
@@ -504,7 +434,7 @@
         </div>
         <div class="control-group">
           <label for="sweep-maxgens">max gens</label>
-          <input type="number" id="sweep-maxgens" min="10" max="1000000" step="100" value="10000" />
+          <input type="number" id="sweep-maxgens" min="10" max="1000000" step="100" value="1000" />
         </div>
         <button id="btn-run-sweep">Run Sweep</button>
         <button id="btn-cancel-sweep" class="hidden">Cancel</button>
@@ -514,7 +444,7 @@
           <label for="resume-file">resume from results CSV</label>
           <select id="resume-file" style="max-width: 320px;"><option value="">— select a results file —</option></select>
         </div>
-        <button id="btn-resume-sweep" title="Run only the configurations missing from the selected CSV (picks up where it left off)">Resume</button>
+        <button id="btn-resume-sweep" title="Run only the configurations missing from the selected CSV">Resume</button>
         <button id="btn-refresh-resume" title="Refresh file list">↻</button>
       </div>
       <div id="sweep-notes"></div>
@@ -539,31 +469,19 @@
       </div>
 
       <div class="stats-section">
-        <h3>Population</h3>
-        <div class="stat-row"><span class="k">Alive</span><span class="v" id="s-pop">0</span></div>
-        <div class="stat-row"><span class="k">Density</span><span class="v" id="s-density">0%</span></div>
-        <div class="stat-row"><span class="k">Expected (E[N])</span><span class="v" id="s-expected">0</span></div>
-        <div class="stat-row"><span class="k">Peak alive</span><span class="v" id="s-peak-pop">0</span></div>
-        <div class="stat-row"><span class="k">Peak expected</span><span class="v" id="s-peak-expected">0</span></div>
+        <h3>Order parameters</h3>
+        <div class="stat-row"><span class="k">Magnetization M</span><span class="v" id="s-magnetization">0.000</span></div>
+        <div class="stat-row"><span class="k">|M|</span><span class="v" id="s-abs-magnetization">0.000</span></div>
+        <div class="stat-row"><span class="k">Energy / site</span><span class="v" id="s-energy">0.000</span></div>
+        <div class="stat-row"><span class="k">Spin-up count</span><span class="v" id="s-pop">0</span></div>
+        <div class="stat-row"><span class="k">Density (↑)</span><span class="v" id="s-density">0%</span></div>
       </div>
 
       <div class="stats-section">
         <h3>This step</h3>
-        <div class="stat-row"><span class="k">Births</span><span class="v" id="s-births">0</span></div>
-        <div class="stat-row"><span class="k">Deaths</span><span class="v" id="s-deaths">0</span></div>
-        <div class="stat-row"><span class="k">Activity</span><span class="v" id="s-activity">0</span></div>
-        <div class="stat-row"><span class="k">Collapses</span><span class="v" id="s-collapses">0</span></div>
-        <div class="stat-row"><span class="k">Tunnel in/out</span><span class="v" id="s-tunnel">0 / 0</span></div>
-        <div class="stat-row"><span class="k">Entangle fires</span><span class="v" id="s-ent-fires">0</span></div>
-      </div>
-
-      <div class="stats-section">
-        <h3>Quantum state</h3>
-        <div class="stat-row"><span class="k">Superposed</span><span class="v" id="s-superposed">0</span></div>
-        <div class="stat-row"><span class="k">Mean amplitude</span><span class="v" id="s-mean-amp">0.000</span></div>
-        <div class="stat-row"><span class="k">Amp entropy</span><span class="v" id="s-amp-entropy">0 bits</span></div>
-        <div class="stat-row"><span class="k">Entangled pairs</span><span class="v" id="s-ent-pairs">0</span></div>
-        <div class="stat-row"><span class="k">Peak superposed</span><span class="v" id="s-peak-superposed">0</span></div>
+        <div class="stat-row"><span class="k">Flips ↑</span><span class="v" id="s-births">0</span></div>
+        <div class="stat-row"><span class="k">Flips ↓</span><span class="v" id="s-deaths">0</span></div>
+        <div class="stat-row"><span class="k">Total flips</span><span class="v" id="s-activity">0</span></div>
       </div>
 
       <div class="stats-section">
@@ -576,31 +494,29 @@
 
       <div class="stats-section">
         <h3>Cumulative</h3>
-        <div class="stat-row"><span class="k">Births</span><span class="v" id="s-tot-births">0</span></div>
-        <div class="stat-row"><span class="k">Deaths</span><span class="v" id="s-tot-deaths">0</span></div>
-        <div class="stat-row"><span class="k">Collapses</span><span class="v" id="s-tot-collapses">0</span></div>
-        <div class="stat-row"><span class="k">Tunnel in/out</span><span class="v" id="s-tot-tunnel">0 / 0</span></div>
-        <div class="stat-row"><span class="k">Entangle fires</span><span class="v" id="s-tot-ent">0</span></div>
+        <div class="stat-row"><span class="k">Total flips ↑</span><span class="v" id="s-tot-births">0</span></div>
+        <div class="stat-row"><span class="k">Total flips ↓</span><span class="v" id="s-tot-deaths">0</span></div>
+        <div class="stat-row"><span class="k">Peak ↑ count</span><span class="v" id="s-peak-pop">0</span></div>
       </div>
 
     </div>
 
     <div class="sparkline-grid">
       <div class="sparkline-box">
-        <div class="label"><span>Population</span><span class="cur" id="spark-pop-cur">0</span></div>
-        <canvas id="spark-pop" data-color="#34d399"></canvas>
+        <div class="label"><span>Magnetization M</span><span class="cur" id="spark-mag-cur">0.000</span></div>
+        <canvas id="spark-mag" data-color="#34d399"></canvas>
       </div>
       <div class="sparkline-box">
-        <div class="label"><span>Expected pop</span><span class="cur" id="spark-exp-cur">0</span></div>
-        <canvas id="spark-exp" data-color="#a5b4fc"></canvas>
+        <div class="label"><span>|M|</span><span class="cur" id="spark-absmag-cur">0.000</span></div>
+        <canvas id="spark-absmag" data-color="#a5b4fc"></canvas>
       </div>
       <div class="sparkline-box">
-        <div class="label"><span>Activity</span><span class="cur" id="spark-act-cur">0</span></div>
-        <canvas id="spark-act" data-color="#fbbf24"></canvas>
+        <div class="label"><span>Energy / site</span><span class="cur" id="spark-energy-cur">0.000</span></div>
+        <canvas id="spark-energy" data-color="#fbbf24"></canvas>
       </div>
       <div class="sparkline-box">
-        <div class="label"><span>Superposed</span><span class="cur" id="spark-sup-cur">0</span></div>
-        <canvas id="spark-sup" data-color="#c084fc"></canvas>
+        <div class="label"><span>Activity (flips)</span><span class="cur" id="spark-act-cur">0</span></div>
+        <canvas id="spark-act" data-color="#f87171"></canvas>
       </div>
     </div>
 

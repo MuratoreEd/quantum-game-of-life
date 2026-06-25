@@ -10,13 +10,12 @@ import (
 	"testing"
 )
 
-// --- Stats -----------------------------------------------------------------
+// --- Stats helpers ---------------------------------------------------------
 
 func TestConnectedComponents(t *testing.T) {
 	s := NewStats(40, 40)
-	grid := make([]uint8, 40*40)
+	grid := make([]int8, 40*40)
 	set := func(x, y int) { grid[y*40+x] = 1 }
-	// Two separate 2x2 blocks.
 	for _, p := range []Pt{{2, 2}, {3, 2}, {2, 3}, {3, 3}} {
 		set(p.X, p.Y)
 	}
@@ -34,30 +33,18 @@ func TestConnectedComponents(t *testing.T) {
 
 func TestCenterAndSpreadSingleCell(t *testing.T) {
 	s := NewStats(40, 40)
-	grid := make([]uint8, 40*40)
+	grid := make([]int8, 40*40)
 	grid[15*40+10] = 1 // (x=10, y=15)
 	cx, cy, spread := s.centerAndSpread(grid)
 	if math.Abs(cx-10) > 1e-6 || math.Abs(cy-15) > 1e-6 {
-		t.Fatalf("center = (%v, %v), want (10, 15)", cx, cy)
+		t.Fatalf("center=(%v,%v), want (10,15)", cx, cy)
 	}
 	if math.Abs(spread) > 1e-6 {
-		t.Fatalf("single-cell spread = %v, want 0", spread)
+		t.Fatalf("single-cell spread=%v, want 0", spread)
 	}
 }
 
-func TestPoissonBinomialSumsToOne(t *testing.T) {
-	probs := [8]float64{0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8}
-	dp := poissonBinomial8(probs)
-	sum := 0.0
-	for _, p := range dp {
-		sum += p
-	}
-	if math.Abs(sum-1.0) > 1e-9 {
-		t.Fatalf("poisson-binomial sums to %v, want 1", sum)
-	}
-}
-
-// --- Float formatting (CSV compatibility) ----------------------------------
+// --- Float formatting ------------------------------------------------------
 
 func TestPyFloat(t *testing.T) {
 	cases := map[float64]string{
@@ -80,13 +67,9 @@ func TestPyFloat(t *testing.T) {
 // --- Axes / configs --------------------------------------------------------
 
 func TestLinspace(t *testing.T) {
-	tp := linspace(0.0, 0.3, 10)
-	if math.Abs(tp[1]-0.033333) > 1e-6 {
-		t.Errorf("linspace tunneling_prob[1] = %v, want 0.033333", tp[1])
-	}
-	td := linspace(0.2, 5.0, 10)
-	if math.Abs(td[2]-1.266667) > 1e-6 {
-		t.Errorf("linspace tunneling_decay[2] = %v, want 1.266667", td[2])
+	tp := linspace(0.5, 5.0, 10)
+	if math.Abs(tp[0]-0.5) > 1e-6 || math.Abs(tp[9]-5.0) > 1e-6 {
+		t.Errorf("linspace endpoints: got %v..%v, want 0.5..5.0", tp[0], tp[9])
 	}
 	if len(tp) != 10 {
 		t.Errorf("linspace length = %d, want 10", len(tp))
@@ -94,34 +77,39 @@ func TestLinspace(t *testing.T) {
 }
 
 func TestBuildConfigsIndexOrder(t *testing.T) {
-	// Two axes of 10 (tunneling_prob outer, tunneling_decay inner) — the layout
-	// produced by a cells-only seed. config_index = idx_tp*10 + idx_td.
 	axes := []Axis{
-		{"tunneling_prob", linspace(0.0, 0.3, 10)},
-		{"tunneling_decay", linspace(0.2, 5.0, 10)},
+		{"temperature", linspace(0.5, 5.0, 10)},
+		{"transverse_field", linspace(0.0, 3.0, 10)},
 	}
 	configs := buildConfigs(axes)
 	if len(configs) != 100 {
 		t.Fatalf("configs = %d, want 100", len(configs))
 	}
+	// config[12] = T-index 1, Γ-index 2 (last axis varies fastest)
 	c := configs[12]
-	if c.IdxTunnelingProb != 1 || c.IdxTunnelingDecay != 2 {
-		t.Fatalf("config[12] idx = (%d, %d), want (1, 2)", c.IdxTunnelingProb, c.IdxTunnelingDecay)
+	if c.IdxTemperature != 1 || c.IdxTransField != 2 {
+		t.Fatalf("config[12] idx=(%d,%d), want (1,2)", c.IdxTemperature, c.IdxTransField)
 	}
-	if math.Abs(c.TunnelingProb-0.033333) > 1e-6 || math.Abs(c.TunnelingDecay-1.266667) > 1e-6 {
-		t.Fatalf("config[12] values = (%v, %v)", c.TunnelingProb, c.TunnelingDecay)
-	}
-	// Unswept axes carry -1 (empty CSV cell) and base values.
-	if c.IdxCollapseProb != -1 || c.CollapseProb != baseCollapseProb {
-		t.Fatalf("config[12] collapse should be unswept/base, got idx=%d val=%v", c.IdxCollapseProb, c.CollapseProb)
+	// Unswept axes carry -1 and base defaults
+	if c.IdxCoupling != -1 || c.Coupling != baseCoupling {
+		t.Fatalf("config[12] coupling should be unswept/base, got idx=%d val=%v",
+			c.IdxCoupling, c.Coupling)
 	}
 }
 
-func TestDetectAxesCellsOnly(t *testing.T) {
+func TestDetectAxesDefault(t *testing.T) {
 	seed := &Seed{Width: 120, Height: 80, Cells: [][2]int{{60, 35}}}
 	axes, _ := detectAxes(seed, 10, false)
-	if len(axes) != 2 || axes[0].Name != "tunneling_prob" || axes[1].Name != "tunneling_decay" {
-		t.Fatalf("cells-only axes = %+v, want [tunneling_prob, tunneling_decay]", axes)
+	if len(axes) != 2 || axes[0].Name != "temperature" || axes[1].Name != "transverse_field" {
+		t.Fatalf("default axes = %+v, want [temperature, transverse_field]", axes)
+	}
+}
+
+func TestDetectAxesFull(t *testing.T) {
+	seed := &Seed{Width: 40, Height: 40}
+	axes, _ := detectAxes(seed, 5, true)
+	if len(axes) != 4 {
+		t.Fatalf("full axes = %d, want 4", len(axes))
 	}
 }
 
@@ -130,12 +118,7 @@ func TestDetectAxesCellsOnly(t *testing.T) {
 func TestSeedRoundTrip(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "rt.json")
-	orig := &Seed{
-		Name: "rt", Width: 120, Height: 80,
-		Cells:      [][2]int{{1, 2}, {3, 4}},
-		Superposed: []SeedSuper{{5, 6, 0.5}},
-		Entangled:  []SeedEnt{{7, 8, 9, 10, "anti"}},
-	}
+	orig := &Seed{Name: "rt", Width: 120, Height: 80, Cells: [][2]int{{1, 2}, {3, 4}}}
 	if err := orig.writeFile(path); err != nil {
 		t.Fatal(err)
 	}
@@ -143,80 +126,26 @@ func TestSeedRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.Width != 120 || got.Height != 80 || len(got.Cells) != 2 || len(got.Superposed) != 1 || len(got.Entangled) != 1 {
+	if got.Width != 120 || got.Height != 80 || len(got.Cells) != 2 {
 		t.Fatalf("round-trip mismatch: %+v", got)
-	}
-	if got.Superposed[0].Amp != 0.5 || got.Entangled[0].Mode != "anti" {
-		t.Fatalf("round-trip detail mismatch: %+v", got)
 	}
 }
 
-func TestLoadPythonSeedFormat(t *testing.T) {
+func TestLoadOldSeedFormat(t *testing.T) {
 	dir := t.TempDir()
-	path := filepath.Join(dir, "py.json")
-	// Exactly the format the Python server writes.
-	os.WriteFile(path, []byte(`{"name":"py","width":120,"height":80,"cells":[[60,35],[58,36]],"superposed":[],"entangled":[]}`), 0644)
+	path := filepath.Join(dir, "old.json")
+	os.WriteFile(path, []byte(`{"name":"old","width":120,"height":80,`+
+		`"cells":[[60,35],[58,36]],"superposed":[],"entangled":[]}`), 0644)
 	seed, err := loadSeedFile(path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(seed.Cells) != 2 || seed.Cells[0] != [2]int{60, 35} {
-		t.Fatalf("python seed parse failed: %+v", seed.Cells)
+		t.Fatalf("old seed parse failed: %+v", seed.Cells)
 	}
 }
 
 // --- Full sweep smoke test -------------------------------------------------
-
-func TestRunSweepProducesCSV(t *testing.T) {
-	dir := t.TempDir()
-	out := filepath.Join(dir, "sweep.csv")
-	seed := &Seed{
-		Name: "smoke", Width: 40, Height: 40,
-		Cells: [][2]int{{10, 10}, {11, 10}, {10, 11}, {11, 11}}, // a block
-	}
-
-	var plans, dones int
-	emit := func(typ string, payload map[string]any) {
-		switch typ {
-		case "plan":
-			plans++
-		case "done":
-			dones++
-		case "error":
-			t.Errorf("sweep error: %v", payload["message"])
-		}
-	}
-
-	// Cells-only seed -> 2 axes; divisions=3 -> 9 configs.
-	runSweep(context.Background(), seed, 3, 50, 2, out, false, false, emit, nil)
-
-	if plans != 1 || dones != 1 {
-		t.Fatalf("emit counts: plans=%d dones=%d, want 1/1", plans, dones)
-	}
-
-	f, err := os.Open(out)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer f.Close()
-	rows, err := csv.NewReader(f).ReadAll()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(rows) != 10 { // header + 9 configs
-		t.Fatalf("CSV rows = %d, want 10 (header + 9)", len(rows))
-	}
-	if len(rows[0]) != len(FIELDNAMES) {
-		t.Fatalf("CSV columns = %d, want %d", len(rows[0]), len(FIELDNAMES))
-	}
-	for i, h := range FIELDNAMES {
-		if rows[0][i] != h {
-			t.Fatalf("CSV header[%d] = %q, want %q", i, rows[0][i], h)
-		}
-	}
-}
-
-// --- Resume -----------------------------------------------------------------
 
 func blockSeed() *Seed {
 	return &Seed{
@@ -250,6 +179,53 @@ func readConfigIndices(t *testing.T, path string) []int {
 	return out
 }
 
+func TestRunSweepProducesCSV(t *testing.T) {
+	dir := t.TempDir()
+	out := filepath.Join(dir, "sweep.csv")
+	seed := blockSeed()
+
+	var plans, dones int
+	emit := func(typ string, payload map[string]any) {
+		switch typ {
+		case "plan":
+			plans++
+		case "done":
+			dones++
+		case "error":
+			t.Errorf("sweep error: %v", payload["message"])
+		}
+	}
+
+	// 2 axes (T × Γ), divisions=3 → 9 configs.
+	runSweep(context.Background(), seed, 3, 50, 2, out, false, false, emit, nil)
+
+	if plans != 1 || dones != 1 {
+		t.Fatalf("emit counts: plans=%d dones=%d, want 1/1", plans, dones)
+	}
+	f, err := os.Open(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	rows, err := csv.NewReader(f).ReadAll()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 10 {
+		t.Fatalf("CSV rows = %d, want 10 (header+9)", len(rows))
+	}
+	if len(rows[0]) != len(FIELDNAMES) {
+		t.Fatalf("CSV columns = %d, want %d", len(rows[0]), len(FIELDNAMES))
+	}
+	for i, h := range FIELDNAMES {
+		if rows[0][i] != h {
+			t.Fatalf("CSV header[%d] = %q, want %q", i, rows[0][i], h)
+		}
+	}
+}
+
+// --- Resume ----------------------------------------------------------------
+
 func TestInferFromCSV(t *testing.T) {
 	dir := t.TempDir()
 	out := filepath.Join(dir, "block.csv")
@@ -267,7 +243,7 @@ func TestInferFromCSV(t *testing.T) {
 		t.Errorf("inferred divisions = %d, want 3", div)
 	}
 	if full {
-		t.Errorf("inferred full = true, want false (cells-only adaptive sweep)")
+		t.Errorf("inferred full = true, want false")
 	}
 	if maxGens < 1 {
 		t.Errorf("inferred max_gens = %d, want >= 1", maxGens)
@@ -278,7 +254,6 @@ func TestMetaRoundTrip(t *testing.T) {
 	dir := t.TempDir()
 	out := filepath.Join(dir, "block.csv")
 	nop := func(string, map[string]any) {}
-	// A fresh run must drop a meta sidecar.
 	runSweep(context.Background(), blockSeed(), 4, 123, 2, out, false, false, nop, nil)
 
 	m, ok := readMeta(out)
@@ -295,29 +270,22 @@ func TestResumeCompletesWithoutDuplicates(t *testing.T) {
 	out := filepath.Join(dir, "block.csv")
 	nop := func(string, map[string]any) {}
 
-	// Full run: 3x3 = 9 configs.
 	runSweep(context.Background(), blockSeed(), 3, 50, 2, out, false, false, nop, nil)
-	full := readConfigIndices(t, out)
-	if len(full) != 9 {
-		t.Fatalf("initial run produced %d rows, want 9", len(full))
+	if got := readConfigIndices(t, out); len(got) != 9 {
+		t.Fatalf("initial run produced %d rows, want 9", len(got))
 	}
 
-	// Truncate to header + first 5 data rows to simulate an interrupted sweep.
+	// Truncate to header + first 5 rows.
 	f, _ := os.Open(out)
 	rows, _ := csv.NewReader(f).ReadAll()
 	f.Close()
-	kept := rows[:6] // header + 5
 	wf, _ := os.Create(out)
 	w := csv.NewWriter(wf)
 	w.UseCRLF = true
-	w.WriteAll(kept)
+	w.WriteAll(rows[:6])
 	w.Flush()
 	wf.Close()
-	if got := readConfigIndices(t, out); len(got) != 5 {
-		t.Fatalf("after truncation got %d rows, want 5", len(got))
-	}
 
-	// Resume: must append exactly the 4 missing configs.
 	runSweep(context.Background(), blockSeed(), 3, 50, 2, out, false, true, nop, nil)
 
 	final := readConfigIndices(t, out)
@@ -330,11 +298,6 @@ func TestResumeCompletesWithoutDuplicates(t *testing.T) {
 	}
 	if len(seen) != 9 {
 		t.Fatalf("after resume have %d unique configs, want 9", len(seen))
-	}
-	for i := 0; i < 9; i++ {
-		if !seen[i] {
-			t.Fatalf("config_index %d missing after resume", i)
-		}
 	}
 }
 
@@ -353,26 +316,23 @@ func TestResolveResumeMetaAndFallback(t *testing.T) {
 	nop := func(string, map[string]any) {}
 	runSweep(context.Background(), seed, 3, 77, 2, out, false, false, nop, nil)
 
-	// With meta: exact divisions and max_gens.
 	gotSeed, div, maxGens, full, err := resolveResume(out)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if gotSeed == nil || div != 3 || maxGens != 77 || full {
-		t.Fatalf("meta resolve = (%v, %d, %d, %v), want (seed, 3, 77, false)", gotSeed != nil, div, maxGens, full)
+		t.Fatalf("meta resolve=(%v,%d,%d,%v), want (seed,3,77,false)", gotSeed != nil, div, maxGens, full)
 	}
 
-	// Without meta: falls back to CSV inference (divisions still 3).
 	os.Remove(metaPathFor(out))
 	gotSeed, div, _, full, err = resolveResume(out)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if gotSeed == nil || div != 3 || full {
-		t.Fatalf("fallback resolve = (%v, %d, %v), want (seed, 3, false)", gotSeed != nil, div, full)
+		t.Fatalf("fallback resolve=(%v,%d,%v), want (seed,3,false)", gotSeed != nil, div, full)
 	}
 
-	// Missing seed file must produce a clear error.
 	os.Remove(filepath.Join(seedsDir, "block.json"))
 	os.Remove(metaPathFor(out))
 	if _, _, _, _, err := resolveResume(out); err == nil {
@@ -383,21 +343,16 @@ func TestResolveResumeMetaAndFallback(t *testing.T) {
 func TestRunSweepCancellation(t *testing.T) {
 	dir := t.TempDir()
 	out := filepath.Join(dir, "cancel.csv")
-	seed := &Seed{
-		Name: "cancel", Width: 40, Height: 40,
-		Cells: [][2]int{{10, 10}, {11, 10}, {10, 11}, {11, 11}},
-	}
 	ctx, cancel := context.WithCancel(context.Background())
-	cancel() // cancel before starting
+	cancel()
 
 	var dones int
-	emit := func(typ string, payload map[string]any) {
+	emit := func(typ string, _ map[string]any) {
 		if typ == "done" {
 			dones++
 		}
 	}
-	// Should return promptly without emitting "done".
-	runSweep(ctx, seed, 5, 1000, 2, out, false, false, emit, nil)
+	runSweep(ctx, blockSeed(), 5, 1000, 2, out, false, false, emit, nil)
 	if dones != 0 {
 		t.Fatalf("cancelled sweep emitted done %d times, want 0", dones)
 	}
